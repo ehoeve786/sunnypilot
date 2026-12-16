@@ -93,9 +93,7 @@ jobs:
 
   build_mac:
     name: build macOS
-    # macos-15 (arm64): macos-latest (macos-26) often finds no hosted runner; x86 Macs aren't supported.
-    # TODO: back to macos-latest once its runners are reliable, before macos-15 is retired
-    runs-on: ${{ ((github.repository == 'commaai/openpilot') && ((github.event_name != 'pull_request') || (github.event.pull_request.head.repo.full_name == 'commaai/openpilot'))) && 'namespace-profile-macos-8x14' || 'macos-15' }}
+    runs-on: ${{ ((github.repository == 'commaai/openpilot') && ((github.event_name != 'pull_request') || (github.event.pull_request.head.repo.full_name == 'commaai/openpilot'))) && 'namespace-profile-macos-8x14' || 'macos-latest' }}
     steps:
     - uses: actions/checkout@v7
     - name: Remove Homebrew from environment
