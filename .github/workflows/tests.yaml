@@ -4,8 +4,14 @@ on:
   push:
     branches:
       - master
+      - vtb-sla
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish_refs:
+        description: Publish this branch's process replay output as the fork's refs
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       run_number:
@@ -155,6 +161,12 @@ jobs:
       (github.event.pull_request.head.repo.full_name == 'commaai/openpilot'))
       && fromJSON('["namespace-profile-amd64-8x16"]')
       || fromJSON('["ubuntu-24.04"]') }}
+    outputs:
+      refs_artifact: ${{ steps.refs.outputs.artifact-id }}
+    env:
+      # forks compare against their own refs, published from vtb-sla by process_replay_refs
+      PROCESS_REPLAY_REFS_URL: ${{ github.repository != 'sunnypilot/sunnypilot' && format('https://raw.githubusercontent.com/{0}/refs/heads/process-replay/', github.repository) || '' }}
+      PUBLISH_FORK_REFS: ${{ github.repository != 'sunnypilot/sunnypilot' && ((github.event_name == 'push' && github.ref == 'refs/heads/vtb-sla') || inputs.publish_refs) }}
     steps:
     - uses: actions/checkout@v7
     - run: ./tools/op.sh setup
@@ -168,7 +180,7 @@ jobs:
       run: scons
     - name: Run replay
       timeout-minutes: ${{ contains(runner.name, 'nsc') && 2 || 20 }}
-      continue-on-error: ${{ github.ref == 'refs/heads/master' }}
+      continue-on-error: ${{ github.ref == 'refs/heads/master' || env.PUBLISH_FORK_REFS == 'true' }}
       run: openpilot/selfdrive/test/process_replay/test_processes.py -j$(nproc)
     - name: Print diff
       id: print-diff
@@ -216,6 +228,40 @@ jobs:
         timeout_minutes: 2
         max_attempts: 3
         command: cd ${{ github.workspace }}/ci-artifacts && git push origin process-replay --force
+    - name: Upload fork refs
+      id: refs
+      # diff.txt is written only once every process has run, so partial refs are never published
+      if: env.PUBLISH_FORK_REFS == 'true' && hashFiles('openpilot/selfdrive/test/process_replay/diff.txt') != ''
+      uses: actions/upload-artifact@v7
+      with:
+        name: process_replay_refs
+        path: openpilot/selfdrive/test/process_replay/fakedata/*.zst
+
+  process_replay_refs:
+    name: process replay refs
+    needs: process_replay
+    if: needs.process_replay.outputs.refs_artifact != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/download-artifact@v7
+      with:
+        name: process_replay_refs
+        path: refs
+    - name: Push refs
+      working-directory: refs
+      env:
+        TOKEN: ${{ github.token }}
+      run: |
+        git init -q -b process-replay
+        git config user.name "GitHub Actions Bot"
+        git config user.email "<>"
+        echo "${{ github.sha }}" > ref_commit
+        git add .
+        git commit -qm "process-replay refs for ${{ github.sha }}"
+        # one orphan commit per update, like sunnypilot/ci-artifacts, so old refs don't pile up
+        git push --force "https://x-access-token:${TOKEN}@github.com/${{ github.repository }}.git" process-replay
 
   simulator_driving:
     name: simulator driving
