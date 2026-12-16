@@ -1,0 +1,128 @@
+import numpy as np
+from opendbc.car import rate_limit
+from opendbc.car.interfaces import ACCEL_MAX
+from openpilot.common.realtime import DT_MDL
+
+LAUNCH_MAX_ACCEL = 1.8  # m/s^2, a green release from a light stop
+STOP_LOOKAHEAD = 150.0  # m, DAS_road controls nearer than this are acted on
+RED, GREEN, YELLOW = 1, 2, 3  # DAS_trafficLightColor
+CT_LIGHT = 3  # DAS_trafficControlType
+CT_YIELD = (4, 20, 22)  # yield, T-junctions
+
+
+class TeslaRoad:
+  """Planner use of Tesla's DAS_road, regen, wet-road and wheelspin signals (carStateSP)."""
+
+  def __init__(self, CP):
+    self.mass = CP.mass
+    self.light_stop = self.light_brake = self.sign_coast = self.sign_done = False
+    self.light_ignore = self.light_had_yellow = self.slow_ok = False
+    self.light_green = self.light_yellow = self.light_seen = self.green_launch = self.slip_t = 0.0
+    self.since_green = 9.0
+    self.light_a = 0.0
+    self.wet = False
+
+  def update_e2e(self, sm, v_ego, a_e2e, stop_e2e, a_prev):
+    """Adjust the model's accel ask: regen, gap closing, lights, stop and yield signs. Returns (accel, should_stop)."""
+    cs, sp, lead = sm['carState'], sm['carStateSP'], sm['radarState'].leadOne
+    self.wet = sp.wetRoad or 0 < sp.wiperSpeed < 15
+
+    # soften model braking past what regen gives (1.8 m/s^2, or BMS max regen / (m*v)) by up to 0.5 m/s^2; the full ask at 1.0 past
+    a_regen = -min(1.8, sp.regenPowerKw * 1e3 / (self.mass * max(v_ego, 1.0))) if sp.regenPowerKw > 0 else -1.8
+    excess = a_regen - a_e2e
+    if excess > 0:
+      a_e2e = a_regen - min(max(2 * excess - 1.0, 0.0), excess)
+
+    # gentle catch-up to a lead well past the follow distance (1.45 s + 4 m) that isn't slowing or pulling in
+    gap = lead.dRel - (1.45 * v_ego + 4.0)
+    if lead.status and v_ego > 5.0 and gap > 10.0 and lead.vRel > -0.5 and lead.aLeadK > -0.5 and a_e2e > -0.3:
+      a_e2e = max(a_e2e, min(0.025 * gap, 1.0))
+
+    # traffic lights and stop signs: stop at the line on red/yellow, at a stop sign, or before an intersection blocked by a stopped lead
+    dist = sp.stopLineDist
+    a_line = -v_ego ** 2 / (2 * max(dist, 0.2))
+    s_line = dist - 4.0  # stop 4 m short of the line, reaching 5 km/h 1.6 m before that
+    a_light = max(-(v_ego ** 2 - 2.25) / (2 * (s_line - 1.6)) if v_ego > 1.5 and s_line > 2.6 else -v_ego ** 2 / (2 * max(s_line, 0.2)), -3.4)
+    red_or_yellow = sp.trafficLight in (RED, YELLOW)
+    a_firm = -1.0 if self.wet else -1.3
+
+    # a flashing green left arrow reads as red/green alternating: with the left signal on it's the model's call
+    self.since_green = 0.0 if sp.trafficLight == GREEN else self.since_green + DT_MDL
+    # red/yellow blips under 0.3 s don't restart the green count
+    self.light_green = self.light_green + DT_MDL if sp.trafficLight == GREEN else (0.0 if self.since_green >= 0.3 else self.light_green)
+    arrow_go = cs.leftBlinker and self.since_green < 1.0
+    self.sign_done = sp.stopSign and dist < STOP_LOOKAHEAD and (self.sign_done or cs.gasPressed)
+
+    # a red that a moving lead drives through within 2 s belongs to another lane: ignore it until the light changes
+    self.light_seen = self.light_seen + DT_MDL if red_or_yellow else 0.0
+    self.light_had_yellow = red_or_yellow and (self.light_had_yellow or sp.trafficLight == YELLOW)
+    fresh_red = sp.trafficLight == RED and not self.light_had_yellow
+    lead_through = self.light_seen < 2.0 and lead.status and lead.vLead > 3.0 and lead.dRel > dist + 2.0
+    self.light_ignore = sp.trafficLight == RED and (self.light_ignore or lead_through)
+    blocked = sp.controlType == CT_LIGHT and lead.status and lead.vLead < 1.0 and 2.0 < lead.dRel - dist < 25.0
+    held = self.light_stop and v_ego < 0.3
+
+    # yellows here last ~3 s: if we'd reach the line after red, allow up to 3.4 m/s^2
+    self.light_yellow = self.light_yellow + DT_MDL if sp.trafficLight == YELLOW else 0.0
+    late = sp.trafficLight == RED or (sp.trafficLight == YELLOW and dist > v_ego * (3.0 - self.light_yellow))
+    green_wait = self.light_stop and sp.trafficLight == GREEN and self.light_green < (0.5 if v_ego < 0.5 else 1.0) and not arrow_go
+    target = dist < STOP_LOOKAHEAD and ((red_or_yellow and not arrow_go and not self.light_ignore) or (sp.stopSign and not self.sign_done) or
+                                        blocked or green_wait)
+    self.light_stop = target and (self.light_stop or ((dist > 5.0 or v_ego < 0.5) and a_line > (-3.4 if late else -3.0) and
+                                                      (self.light_seen >= 0.2 or not red_or_yellow)))
+    self.light_brake = self.light_stop and (self.light_brake or a_light < a_firm)
+    # stop signs: coast lightly while < 0.6 m/s^2 would do, then brake firm again
+    self.sign_coast = self.light_brake and sp.stopSign and not red_or_yellow and v_ego > 2.0 and \
+                      (a_light > -0.6 or (self.sign_coast and a_light > a_firm))
+    # eased in at 1.2 m/s^3 (2.5 once 0.4 behind) and out at 1.0; past 2.2 m/s^2 on a settled light, straight through
+    j = 1.2 if self.light_a - a_light < 0.4 else 2.5
+    if not self.light_brake:
+      self.light_a = a_prev
+    elif a_light < -2.2 and self.light_seen > 1.0 and not fresh_red:
+      self.light_a = a_light
+    else:
+      self.light_a = rate_limit(-0.15 if self.sign_coast else a_light, self.light_a, -j * DT_MDL, DT_MDL)
+    if fresh_red and self.light_seen < 1.5:  # a red with no yellow first: <= 1 m/s^2 for 1.5 s
+      self.light_a = max(self.light_a, -1.0)
+    if self.light_brake and a_e2e > self.light_a - 1.5:  # a much harder model ask still wins
+      a_e2e = self.light_a
+      stop_e2e = self.at_line(v_ego, dist)
+
+    # green release from a light stop: launch unless the model brakes, a pedestrian is ahead or a turn signal is on
+    launch = held and not self.light_stop and sp.trafficLight == GREEN
+    self.green_launch = 3.0 if launch else max(self.green_launch - DT_MDL, 0.0) if v_ego < 5.0 else 0.0
+    if self.green_launch > 0.0 and a_e2e > -0.3 and not sp.pedestrianAhead and not (cs.leftBlinker or cs.rightBlinker):
+      a_e2e, stop_e2e = max(a_e2e, LAUNCH_MAX_ACCEL), False
+
+    # yield / T-junction (types 4, 20, 22): ease to 18 km/h at the line, never a forced stop
+    a_slow = (5.0 ** 2 - v_ego ** 2) / (2 * max(dist, 1.0))
+    self.slow_ok = sp.controlType in CT_YIELD and 2.0 < dist < STOP_LOOKAHEAD and (self.slow_ok or a_slow > -1.5)
+    if self.slow_ok and a_slow < -1.0:
+      a_e2e = min(a_e2e, a_slow)
+    return a_e2e, stop_e2e
+
+  def cap(self, sm, v_ego, a_target):
+    """Cap the chosen accel: wheelspin, wet road, mid-curve, and the model path's curvature ahead."""
+    self.slip_t = 2.0 if sm['carStateSP'].rearSlip > max(0.4, 0.05 * v_ego) else max(self.slip_t - DT_MDL, 0.0)
+    a_target = min(a_target, 0.5 if self.slip_t > 0.0 else 1.2 if self.wet else ACCEL_MAX)
+
+    # hold speed mid-curve: no accel cap at <= 1.0 m/s^2 lateral, 0.2 at >= 2.5
+    a_y = v_ego ** 2 * abs(sm['controlsState'].curvature)
+    a_target = min(a_target, float(np.interp(a_y, [1.0, 2.5], [ACCEL_MAX, 0.2])))
+
+    # above 30 km/h, slow early so lateral accel on the model path stays <= 2.8 m/s^2 (2.0 wet)
+    md = sm['modelV2']
+    if v_ego > 8.33:
+      vel, rate, pos = np.asarray(md.velocity.x), np.asarray(md.orientationRate.z), np.asarray(md.position.x)
+      if len(vel) == len(rate) == len(pos) > 0:
+        v_lim2 = (2.0 if self.wet else 2.8) * np.maximum(vel, 5.0) / np.maximum(np.abs(rate), 1e-4)
+        a_curve = float(np.min((v_lim2 - v_ego ** 2) / (2 * np.maximum(pos, max(v_ego, 1.0)))))
+        a_target = min(a_target, max(a_curve, -2.0))
+    return a_target
+
+  @staticmethod
+  def at_line(v_ego, dist):
+    return v_ego < 0.5 and dist < 6.0
+
+  def should_stop(self, sm, v_ego):
+    return self.light_stop and self.at_line(v_ego, sm['carStateSP'].stopLineDist)
