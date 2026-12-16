@@ -10,17 +10,20 @@ CT_LIGHT = 3  # DAS_trafficControlType
 CT_YIELD = (4, 20, 22)  # yield, T-junctions
 
 
+def decel(v_from, v_to, d):
+  # constant accel from v_from to v_to over d m
+  return (v_to ** 2 - v_from ** 2) / (2 * d)
+
+
 class TeslaRoad:
   """Planner use of Tesla's DAS_road, regen, wet-road and wheelspin signals (carStateSP)."""
 
   def __init__(self, CP):
     self.mass = CP.mass
     self.light_stop = self.light_brake = self.sign_coast = self.sign_done = False
-    self.light_ignore = self.light_had_yellow = self.slow_ok = False
-    self.light_green = self.light_yellow = self.light_seen = self.green_launch = self.slip_t = 0.0
+    self.light_ignore = self.light_had_yellow = self.slow_ok = self.wet = False
+    self.light_green = self.light_yellow = self.light_seen = self.green_launch = self.slip_t = self.light_a = 0.0
     self.since_green = 9.0
-    self.light_a = 0.0
-    self.wet = False
 
   def update_e2e(self, sm, v_ego, a_e2e, stop_e2e, a_prev):
     """Adjust the model's accel ask: regen, gap closing, lights, stop and yield signs. Returns (accel, should_stop)."""
@@ -40,16 +43,23 @@ class TeslaRoad:
 
     # traffic lights and stop signs: stop at the line on red/yellow, at a stop sign, or before an intersection blocked by a stopped lead
     dist = sp.stopLineDist
-    a_line = -v_ego ** 2 / (2 * max(dist, 0.2))
+    a_line = decel(v_ego, 0.0, max(dist, 0.2))
     s_line = dist - 4.0  # stop 4 m short of the line, reaching 5 km/h 1.6 m before that
-    a_light = max(-(v_ego ** 2 - 2.25) / (2 * (s_line - 1.6)) if v_ego > 1.5 and s_line > 2.6 else -v_ego ** 2 / (2 * max(s_line, 0.2)), -3.4)
+    if v_ego > 1.5 and s_line > 2.6:
+      a_light = decel(v_ego, 1.5, s_line - 1.6)
+    else:
+      a_light = decel(v_ego, 0.0, max(s_line, 0.2))
+    a_light = max(a_light, -3.4)
     red_or_yellow = sp.trafficLight in (RED, YELLOW)
     a_firm = -1.0 if self.wet else -1.3
 
     # a flashing green left arrow reads as red/green alternating: with the left signal on it's the model's call
     self.since_green = 0.0 if sp.trafficLight == GREEN else self.since_green + DT_MDL
     # red/yellow blips under 0.3 s don't restart the green count
-    self.light_green = self.light_green + DT_MDL if sp.trafficLight == GREEN else (0.0 if self.since_green >= 0.3 else self.light_green)
+    if sp.trafficLight == GREEN:
+      self.light_green += DT_MDL
+    elif self.since_green >= 0.3:
+      self.light_green = 0.0
     arrow_go = cs.leftBlinker and self.since_green < 1.0
     self.sign_done = sp.stopSign and dist < STOP_LOOKAHEAD and (self.sign_done or cs.gasPressed)
 
@@ -90,12 +100,17 @@ class TeslaRoad:
 
     # green release from a light stop: launch unless the model brakes, a pedestrian is ahead or a turn signal is on
     launch = held and not self.light_stop and sp.trafficLight == GREEN
-    self.green_launch = 3.0 if launch else max(self.green_launch - DT_MDL, 0.0) if v_ego < 5.0 else 0.0
+    if launch:
+      self.green_launch = 3.0
+    elif v_ego < 5.0:
+      self.green_launch = max(self.green_launch - DT_MDL, 0.0)
+    else:
+      self.green_launch = 0.0
     if self.green_launch > 0.0 and a_e2e > -0.3 and not sp.pedestrianAhead and not (cs.leftBlinker or cs.rightBlinker):
       a_e2e, stop_e2e = max(a_e2e, LAUNCH_MAX_ACCEL), False
 
-    # yield / T-junction (types 4, 20, 22): ease to 18 km/h at the line, never a forced stop
-    a_slow = (5.0 ** 2 - v_ego ** 2) / (2 * max(dist, 1.0))
+    # yield / T-junction: ease to 18 km/h at the line, never a forced stop
+    a_slow = decel(v_ego, 5.0, max(dist, 1.0))
     self.slow_ok = sp.controlType in CT_YIELD and 2.0 < dist < STOP_LOOKAHEAD and (self.slow_ok or a_slow > -1.5)
     if self.slow_ok and a_slow < -1.0:
       a_e2e = min(a_e2e, a_slow)

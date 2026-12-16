@@ -454,7 +454,7 @@ struct BackupManagerSP @0xf98d843bfd7004a3 {
 struct CarStateSP @0xb86e6369214c01c8 {
   speedLimit @0 :Float32;
   trafficLight @1 :UInt8;  # DAS light color, 0 = none
-  stopLineDist @2 :Float32;  # m, 0 = no stop line
+  stopLineDist @2 :Float32;  # m, 0 when none or at the line
   stopSign @3 :Bool;
   controlType @4 :UInt8;  # DAS traffic control type
   regenPowerKw @5 :Float32;
