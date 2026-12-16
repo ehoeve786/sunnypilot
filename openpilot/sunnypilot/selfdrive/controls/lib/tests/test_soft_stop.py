@@ -1,4 +1,7 @@
+from opendbc.car.structs import car
 import openpilot.cereal.messaging as messaging
+from openpilot.cereal import custom
+from openpilot.selfdrive.controls.lib.longcontrol import LongControl, LongCtrlState
 from openpilot.sunnypilot.selfdrive.controls.lib.soft_stop import SoftStop, CAP
 
 
@@ -41,3 +44,20 @@ class TestSoftStop:
     for _ in range(300):
       out = ss.update(0.0, 0.1, lead, True, out)
     assert out < -0.25 - 0.5
+
+
+class TestLongControlSoftStop:
+  def test_soft_then_stopping_then_release(self):
+    CP = car.CarParams.new_message(brand='tesla', stopAccel=-2.0)
+    CP.longitudinalTuning.kiBP, CP.longitudinalTuning.kiV = [0.0], [0.0]
+    LoC = LongControl(CP, custom.CarParamsSP.new_message())
+    lead, plan = lead_and_plan()
+    CS = car.CarState.new_message(vEgo=0.25)
+    LoC.update(True, CS, -0.5, True, (-3.5, 2.0), lead=lead, plan=plan)
+    assert LoC.long_control_state == LongCtrlState.pid  # soft stop, not the stopping state yet
+    CS.vEgo, CS.standstill = 0.0, True
+    LoC.update(True, CS, -0.5, True, (-3.5, 2.0), lead=lead, plan=plan)
+    assert LoC.long_control_state == LongCtrlState.stopping
+    plan.aTarget = 0.3
+    LoC.update(True, CS, 0.3, False, (-3.5, 2.0), lead=lead, plan=plan)
+    assert LoC.long_control_state == LongCtrlState.pid
