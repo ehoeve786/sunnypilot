@@ -59,15 +59,15 @@ class LongControl:
     self.pid.neg_limit = accel_limits[0]
     self.pid.pos_limit = accel_limits[1]
 
-    # Tesla: the soft stop brings the car to a crawl before the stopping state takes over
+    # Tesla: the soft stop brings the car to a crawl before the stopping state takes over; should_stop alone leaves it
     hold = should_stop
-    stop = self.soft_stop is not None and lead is not None and SoftStop.wants(should_stop, plan, lead, CS.vEgo)
-    if stop:
-      hold = self.long_control_state == LongCtrlState.stopping or SoftStop.holding(CS.vEgo, CS.standstill)
+    stop = self.soft_stop is not None and lead is not None and self.soft_stop.wants(should_stop, plan, lead, CS.vEgo)
+    if stop and self.long_control_state != LongCtrlState.stopping:
+      hold = should_stop and SoftStop.holding(CS.vEgo, CS.standstill)
     self.long_control_state = long_control_state_trans(self.CP_SP, active, self.long_control_state,
                                                        hold, CS.brakePressed,
                                                        CS.cruiseState.standstill)
-    soft = stop and self.long_control_state == LongCtrlState.pid
+    soft = stop and self.long_control_state == LongCtrlState.pid and not freeze_integrator
     if self.soft_stop is not None and not soft:
       self.soft_stop.reset()
     if self.long_control_state == LongCtrlState.off:
