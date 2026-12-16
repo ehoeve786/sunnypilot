@@ -31,6 +31,9 @@ jobs:
       || fromJSON('["ubuntu-24.04"]') }}
     steps:
     - uses: commaai/timeout@v1
+      with:
+        # 60s is sized for comma's runners; setup alone takes ~60s on GitHub-hosted ones
+        timeout: ${{ contains(runner.name, 'nsc') && 60 || 300 }}
     - uses: actions/checkout@v7
     - run: ./tools/op.sh setup
 
