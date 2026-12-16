@@ -54,16 +54,16 @@ class LongControl:
     self.pid.reset()
 
   def update(self, active, CS, a_target, should_stop, accel_limits, freeze_integrator=False,
-             lead=None, plan_stops=False):
+             lead=None, plan=None):
     """Update longitudinal control. This updates the state machine and runs a PID loop"""
     self.pid.neg_limit = accel_limits[0]
     self.pid.pos_limit = accel_limits[1]
 
-    # below 3 m/s the soft stop brings the car down to a crawl before the stopping state takes over
+    # Tesla: the soft stop brings the car to a crawl before the stopping state takes over
     hold = should_stop
-    stop = self.soft_stop is not None and lead is not None and SoftStop.wants(should_stop, plan_stops, lead.status, CS.vEgo)
+    stop = self.soft_stop is not None and lead is not None and SoftStop.wants(should_stop, plan, lead, CS.vEgo)
     if stop:
-      hold = True if self.long_control_state == LongCtrlState.stopping else SoftStop.holding(CS.vEgo, CS.standstill)
+      hold = self.long_control_state == LongCtrlState.stopping or SoftStop.holding(CS.vEgo, CS.standstill)
     self.long_control_state = long_control_state_trans(self.CP_SP, active, self.long_control_state,
                                                        hold, CS.brakePressed,
                                                        CS.cruiseState.standstill)
