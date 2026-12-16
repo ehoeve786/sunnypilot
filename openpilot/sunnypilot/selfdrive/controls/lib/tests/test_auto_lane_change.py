@@ -4,6 +4,8 @@ Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+from unittest import mock
+
 import openpilot.cereal.messaging as messaging
 from openpilot.common.parameterized import parameterized
 from openpilot.common.realtime import DT_MDL
@@ -301,12 +303,12 @@ class _SM(dict):
 class TestLaneChangeGate(OpenpilotTestCase):
   def _run(self, lc_gate, frames=6):
     DH = DesireHelper()
-    DH.alc.read_params = lambda: None
     DH.alc.lane_change_set_timer, DH.alc.lane_change_bsm_delay = AutoLaneChangeMode.NUDGELESS, False
     cs = messaging.new_message('carState').carState
     cs.vEgo, cs.leftBlinker = 25.0, True
-    for _ in range(frames):
-      DH.update(cs, True, 0.0, lc_gate=lc_gate)
+    with mock.patch.object(DH.alc, 'read_params'):
+      for _ in range(frames):
+        DH.update(cs, True, 0.0, lc_gate=lc_gate)
     return DH.lane_change_state
 
   def test_gate(self):

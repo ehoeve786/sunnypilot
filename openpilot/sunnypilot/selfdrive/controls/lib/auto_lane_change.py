@@ -114,7 +114,7 @@ class AutoLaneChangeController:
 
     self.update_lane_change_timers(blindspot_detected, edge_detected)
 
-    # side_ok: the car's own gate for the signalled side (Tesla); a nudge isn't gated
+    # side_ok: the car's own gate for the signaled side (Tesla); a nudge isn't gated
     self.auto_lane_change_allowed = self.update_allowed() and side_ok
 
     # BSM always blocks. Edge blocks auto mode but nudge can override.

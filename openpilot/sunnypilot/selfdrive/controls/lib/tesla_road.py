@@ -121,7 +121,7 @@ class TeslaRoad:
     if self.slow_ok and a_slow < -1.0:
       a_e2e = min(a_e2e, a_slow)
 
-    # a turn from the outer lane (no lane beyond it on the signalled side, so not a lane change): ease to turn speed at the line
+    # a turn from the outer lane (no lane beyond it on the signaled side, so not a lane change): ease to turn speed at the line
     left = cs.leftBlinker
     outer = left != cs.rightBlinker and sp.dasLanesValid and not (sp.dasLeftLane if left else sp.dasRightLane)
     if outer and 2.0 < dist < TURN_LOOKAHEAD and sm['modelV2'].meta.laneChangeState not in LANE_CHANGING:
