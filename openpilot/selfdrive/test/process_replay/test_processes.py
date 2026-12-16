@@ -16,7 +16,7 @@ from openpilot.selfdrive.test.process_replay.process_replay import CONFIGS, PROC
                                                                    check_most_messages_valid
 from openpilot.tools.lib.filereader import FileReader
 from openpilot.tools.lib.logreader import LogReader, save_log
-from openpilot.tools.lib.url_file import URLFile
+from openpilot.tools.lib.url_file import URLFile, URLFileException
 
 source_segments = [
   ("HYUNDAI", "02c45f73a2e5c6e9|2021-01-01--19-08-22--1"),     # HYUNDAI.HYUNDAI_SONATA
@@ -67,7 +67,7 @@ segments = [
 excluded_interfaces = {brand for brand, platforms in interface_names.items()
                        if all(interfaces[platform].get_non_essential_params(platform).dashcamOnly for platform in platforms)} | {"body"}
 
-BASE_URL = "https://raw.githubusercontent.com/sunnypilot/ci-artifacts/refs/heads/process-replay/"
+BASE_URL = os.getenv("PROCESS_REPLAY_REFS_URL") or "https://raw.githubusercontent.com/sunnypilot/ci-artifacts/refs/heads/process-replay/"
 REF_COMMIT_FN = os.path.join(PROC_REPLAY_DIR, "ref_commit")
 EXCLUDED_PROCS = {"modeld", "dmonitoringmodeld"}
 
@@ -166,7 +166,14 @@ if __name__ == "__main__":
     with open(REF_COMMIT_FN) as f:
       ref_commit = f.read().strip()
   except FileNotFoundError:
-    ref_commit = URLFile(BASE_URL + "ref_commit", cache=False).read().decode().strip()
+    try:
+      ref_commit = URLFile(BASE_URL + "ref_commit", cache=False).read().decode().strip()
+    except URLFileException:
+      if not os.getenv("PROCESS_REPLAY_REFS_URL"):
+        raise
+      # a fork without refs yet still replays and saves logs, so its first refs can be published
+      print(f"***** no refs found at {BASE_URL}, every process will fail *****")
+      ref_commit = "none"
 
   cur_commit = get_commit()
   if not cur_commit:
