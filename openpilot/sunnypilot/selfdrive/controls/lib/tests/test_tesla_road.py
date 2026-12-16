@@ -54,7 +54,7 @@ class TestTeslaRoad:
       sm['modelV2'].meta.laneChangeState = lane_change
       return sm
     a, stop = TeslaRoad(CP).update_e2e(turn_sm(False), 15.0, 0.0, False, 0.0)
-    assert abs(a - (5.56 ** 2 - 15.0 ** 2) / 120.0) < 1e-6 and not stop
+    assert abs(a - (5.56 ** 2 - 15.0 ** 2) / (2 * 60.0)) < 1e-6 and not stop
     # a lane further left: a lane change, not a turn
     assert TeslaRoad(CP).update_e2e(turn_sm(True), 15.0, 0.0, False, 0.0)[0] == 0.0
     assert TeslaRoad(CP).update_e2e(turn_sm(False, lane_change='laneChangeStarting'), 15.0, 0.0, False, 0.0)[0] == 0.0

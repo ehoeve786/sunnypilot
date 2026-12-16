@@ -78,7 +78,7 @@ class DesireHelper:
         edge_detected = ((left_edge_detected and self.lane_change_direction == LaneChangeDirection.left) or
                          (right_edge_detected and self.lane_change_direction == LaneChangeDirection.right))
 
-        side_ok = lc_gate is None or lc_gate[0 if self.lane_change_direction == LaneChangeDirection.left else 1]
+        side_ok = lc_gate is None or lc_gate[self.lane_change_direction == LaneChangeDirection.right]
         self.alc.update_lane_change(blindspot_detected, edge_detected, carstate.brakePressed, torque_applied, side_ok)
 
         if not one_blinker or below_lane_change_speed:

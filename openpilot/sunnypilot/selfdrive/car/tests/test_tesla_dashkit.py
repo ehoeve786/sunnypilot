@@ -11,18 +11,24 @@ def car_log_lead(left_m=0.0, right_m=0.0):
   return 4 | round(left_m * 16) << 28 | round(right_m * 16) << 40
 
 
+NO_CAR = car_log_lead()
+
+
 class TestTeslaDashKit:
   def setup_method(self):
     DashKitFrames.frames.clear()
     self.ext = CarStateExt(structs.CarParams(), structs.CarParamsSP())
 
-  def update(self, t, alc=8, bsm=(0, 0), lanes=0b11, lead=car_log_lead()):
+  def gate(self, t, alc=8, bsm=(False, False)):
+    ret, ret_sp = structs.CarState(), structs.CarStateSP()
+    ret.leftBlindspot, ret.rightBlindspot = bsm
+    self.ext.update_dashkit(ret, ret_sp, SimpleNamespace(vl={"DAS_status": {"DAS_autoLaneChangeState": alc}}, _last_update_nanos=t))
+    return ret_sp
+
+  def update(self, t, lanes=0b11, lead=NO_CAR, **kw):
     DashKitFrames.parse(b'F,239,%s\n' % lanes.to_bytes(8, 'little').hex().encode(), t)
     DashKitFrames.parse(b'F,5d9,%s\n' % lead.to_bytes(8, 'little').hex().encode(), t)
-    das = {"DAS_autoLaneChangeState": alc, "DAS_blindSpotRearLeft": bsm[0], "DAS_blindSpotRearRight": bsm[1]}
-    ret_sp = structs.CarStateSP()
-    self.ext.update_dashkit(ret_sp, SimpleNamespace(vl={"DAS_status": das}, _last_update_nanos=t))
-    return ret_sp
+    return self.gate(t, **kw)
 
   def test_parse(self):
     DashKitFrames.parse(b'F,239,2300000000000000\n', 5)
@@ -47,7 +53,7 @@ class TestTeslaDashKit:
 
   def test_gate_waits_after_blind_spot_and_near_car(self):
     t = 10 * S
-    self.update(t, bsm=(1, 0), lead=car_log_lead(right_m=8.0))
+    self.update(t, bsm=(True, False), lead=car_log_lead(right_m=8.0))
     sp = self.update(t + S)
     assert not sp.lcLeftOk and not sp.lcRightOk
     sp = self.update(t + 2 * S)
@@ -56,7 +62,5 @@ class TestTeslaDashKit:
     assert sp.lcLeftOk and sp.lcRightOk
 
   def test_gate_closed_without_dashkit(self):
-    sp = structs.CarStateSP()
-    self.ext.update_dashkit(sp, SimpleNamespace(vl={"DAS_status": {"DAS_autoLaneChangeState": 8, "DAS_blindSpotRearLeft": 0,
-                                                                   "DAS_blindSpotRearRight": 0}}, _last_update_nanos=10 * S))
+    sp = self.gate(10 * S)
     assert sp.lcGated and not sp.dasLanesValid and not sp.lcLeftOk and not sp.lcRightOk

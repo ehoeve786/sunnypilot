@@ -121,14 +121,13 @@ class TeslaRoad:
     if self.slow_ok and a_slow < -1.0:
       a_e2e = min(a_e2e, a_slow)
 
-    # turning at the next intersection from the outer lane on the signalled side (DAS_lanes shows no lane beyond it, so it
-    # isn't a lane change): ease to the turn speed at the line once ~0.8 m/s^2 is needed, <= 2.0
+    # a turn from the outer lane (no lane beyond it on the signalled side, so not a lane change): ease to turn speed at the line
     left = cs.leftBlinker
     outer = left != cs.rightBlinker and sp.dasLanesValid and not (sp.dasLeftLane if left else sp.dasRightLane)
-    a_turn = decel(v_ego, TURN_SPEED_LEFT if left else TURN_SPEED_RIGHT, max(dist, 1.0))
-    lane_changing = sm['modelV2'].meta.laneChangeState in LANE_CHANGING
-    if outer and not lane_changing and 2.0 < dist < TURN_LOOKAHEAD and a_turn < -0.8:
-      a_e2e = min(a_e2e, max(a_turn, -2.0))
+    if outer and 2.0 < dist < TURN_LOOKAHEAD and sm['modelV2'].meta.laneChangeState not in LANE_CHANGING:
+      a_turn = decel(v_ego, TURN_SPEED_LEFT if left else TURN_SPEED_RIGHT, dist)
+      if a_turn < -0.8:
+        a_e2e = min(a_e2e, max(a_turn, -2.0))
     return a_e2e, stop_e2e
 
   def cap(self, sm, v_ego, a_target):

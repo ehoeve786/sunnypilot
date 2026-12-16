@@ -6,6 +6,7 @@
 #    frames card uses (DAS_lanes, DAS_carLog, ...) as "F,<id>,<hex>" lines into the FIFO FRAMES
 #  - DashKit firmware installs from CANLens on TCP 62402, token-checked, see ota()
 #  - every 10 min: delete road-camera video (keeping rlogs/qlogs) to hold LOW_FREE of the log drive free
+import contextlib
 import ctypes
 import gc
 import glob
@@ -21,13 +22,13 @@ import time
 import tty
 
 import openpilot.cereal.messaging as messaging
+from opendbc.sunnypilot.car.tesla.carstate_ext import DASHKIT_FIFO as FRAMES
 from openpilot.cereal import log
 from openpilot.common.hardware.hw import Paths
 from openpilot.system.loggerd.deleter import get_preserved_segments
 from openpilot.system.loggerd.uploader import listdir_by_creation
 
 PORT = '/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_E0:72:A1:C6:FC:28-if00'
-FRAMES = '/tmp/dashkit_f'  # read by opendbc's Tesla carstate (DashKitFrames)
 MIN_GAP = 0.25
 VIDEO = os.path.join(Paths.log_root(), '*', '[def]camera.hevc')
 LOW_FREE = 0.20
@@ -230,11 +231,9 @@ def listener(port, backlog):
 
 
 def reader():
-  try:
+  with contextlib.suppress(FileExistsError):
     os.mkfifo(FRAMES)
-  except FileExistsError:
-    pass
-  ff = None  # FRAMES, open while card reads it
+  ff, ff_t = None, 0  # FRAMES, open while card reads it; when it was last tried
   server, installs = listener(SERVE, 4), listener(OTA_SERVE, 1)
   clients = []
   ask_t = 0
@@ -319,16 +318,17 @@ def reader():
             if sent != len(out):  # gone, or behind: a cut line ends its stream
               c.close()
               clients.remove(c)
-        if f := b''.join(b'F,%s,%s\n' % m.groups() for m in TAP.finditer(chunk)):
+        if ff is None and t - ff_t > 1e9:
+          ff_t = t
+          with contextlib.suppress(OSError):
+            ff = os.open(FRAMES, os.O_WRONLY | os.O_NONBLOCK)  # ENXIO until card has it open
+        if ff is not None and (f := b''.join(b'F,%s,%s\n' % m.groups() for m in TAP.finditer(chunk))):
           try:
-            if ff is None:
-              ff = os.open(FRAMES, os.O_WRONLY | os.O_NONBLOCK)  # ENXIO until card has it open
             os.write(ff, f)
           except BlockingIOError:
             pass
           except OSError:
-            if ff is not None:
-              os.close(ff)
+            os.close(ff)
             ff = None
     except OSError:
       pass
