@@ -184,6 +184,9 @@ procs += [
   NativeProcess("mapd", Paths.mapd_root(), ["bash", "-c", f"{MAPD_PATH} > /dev/null 2>&1"], mapd_ready),
   PythonProcess("mapd_manager", "openpilot.sunnypilot.mapd.mapd_manager", always_run),
 
+  # DashKit USB link: openpilot state to DashPilot, the chassis bus to CanPilot, DashKit installs from CANLens
+  PythonProcess("dashkitd", "openpilot.sunnypilot.dashkit.dashkitd", always_run, enabled=COMMA_HARDWARE),
+
   # locationd
   NativeProcess("locationd_llk", "openpilot/sunnypilot/selfdrive/locationd", ["./locationd"], only_onroad),
 ]
