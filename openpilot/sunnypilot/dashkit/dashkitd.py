@@ -2,7 +2,8 @@
 # DashKit link: USB serial to the DashKit's ESP32, for DashPilot / CanPilot / CANLens (nothing goes on CAN).
 #  - to the DashKit: openpilot state at 10 Hz as COMMA_status "C,1,7f0,<hex>" (byte 0: bit 0 active, bit 2 lane change,
 #    bit 3 MADS active; byte 1: set speed km/h), plus party-bus (bus 2) and Autopilot-side (bus 3) frames, each id <= 4 Hz
-#  - from the DashKit: its chassis bus as candump lines to TCP 62401 clients (CanPilot shows it as can3)
+#  - from the DashKit: its chassis bus as candump lines to TCP 62401 clients (CanPilot shows it as can3), and the chassis
+#    frames card uses (DAS_lanes, DAS_carLog, ...) as "F,<id>,<hex>" lines into the FIFO FRAMES
 #  - DashKit firmware installs from CANLens on TCP 62402, token-checked, see ota()
 #  - every 10 min: delete road-camera video (keeping rlogs/qlogs) to hold LOW_FREE of the log drive free
 import ctypes
@@ -26,6 +27,7 @@ from openpilot.system.loggerd.deleter import get_preserved_segments
 from openpilot.system.loggerd.uploader import listdir_by_creation
 
 PORT = '/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_E0:72:A1:C6:FC:28-if00'
+FRAMES = '/tmp/dashkit_f'  # read by opendbc's Tesla carstate (DashKitFrames)
 MIN_GAP = 0.25
 VIDEO = os.path.join(Paths.log_root(), '*', '[def]camera.hevc')
 LOW_FREE = 0.20
@@ -46,6 +48,8 @@ FRAME = re.compile(rb'^(A,0|E,0|E,1),([0-9a-f]+),([0-9a-f]*)\r?$', re.M)
 CANPILOT_BUS = {b'A,0': b'3', b'E,0': b'131', b'E,1': b'132'}
 # its metrics ("M"), build ("V") and log ("G", "g" continues a line), as "diag dashkit <line>" (candump readers skip them)
 STATUS = re.compile(rb'^([MVGg],[^\r\n]*)\r?$', re.M)
+# the chassis frames card uses ("F": older firmware's form of the same frames)
+TAP = re.compile(rb'^(?:A,0|F),(239|5d9|247|2f8|34b),([0-9a-f]*)\r?$', re.M)
 
 
 def paused():
@@ -226,6 +230,11 @@ def listener(port, backlog):
 
 
 def reader():
+  try:
+    os.mkfifo(FRAMES)
+  except FileExistsError:
+    pass
+  ff = None  # FRAMES, open while card reads it
   server, installs = listener(SERVE, 4), listener(OTA_SERVE, 1)
   clients = []
   ask_t = 0
@@ -310,6 +319,17 @@ def reader():
             if sent != len(out):  # gone, or behind: a cut line ends its stream
               c.close()
               clients.remove(c)
+        if f := b''.join(b'F,%s,%s\n' % m.groups() for m in TAP.finditer(chunk)):
+          try:
+            if ff is None:
+              ff = os.open(FRAMES, os.O_WRONLY | os.O_NONBLOCK)  # ENXIO until card has it open
+            os.write(ff, f)
+          except BlockingIOError:
+            pass
+          except OSError:
+            if ff is not None:
+              os.close(ff)
+            ff = None
     except OSError:
       pass
     os.close(fd)

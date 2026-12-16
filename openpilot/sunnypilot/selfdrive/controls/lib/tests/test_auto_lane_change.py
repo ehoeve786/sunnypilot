@@ -4,6 +4,7 @@ Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+import openpilot.cereal.messaging as messaging
 from openpilot.common.parameterized import parameterized
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper, LaneChangeState, LaneChangeDirection
@@ -289,3 +290,33 @@ class TestAutoLaneChangeController(OpenpilotTestCase):
     # BSM detected with nudge - should still be blocked
     self.alc.update_lane_change(blindspot_detected=True, edge_detected=False, brake_pressed=False, torque_applied=True)
     assert self.alc.lane_change_blocked
+
+
+class _SM(dict):
+  def __init__(self, cs_sp, alive=True):
+    super().__init__(carStateSP=cs_sp)
+    self.alive = {'carStateSP': alive}
+
+
+class TestLaneChangeGate(OpenpilotTestCase):
+  def _run(self, lc_gate, frames=6):
+    DH = DesireHelper()
+    DH.alc.read_params = lambda: None
+    DH.alc.lane_change_set_timer, DH.alc.lane_change_bsm_delay = AutoLaneChangeMode.NUDGELESS, False
+    cs = messaging.new_message('carState').carState
+    cs.vEgo, cs.leftBlinker = 25.0, True
+    for _ in range(frames):
+      DH.update(cs, True, 0.0, lc_gate=lc_gate)
+    return DH.lane_change_state
+
+  def test_gate(self):
+    assert self._run(None) == LaneChangeState.laneChangeStarting
+    assert self._run((True, False)) == LaneChangeState.laneChangeStarting
+    assert self._run((False, True)) == LaneChangeState.preLaneChange
+
+  def test_gate_from_car_state_sp(self):
+    cs_sp = messaging.new_message('carStateSP').carStateSP
+    assert DesireHelper.lane_change_gate(_SM(cs_sp)) is None
+    cs_sp.lcGated, cs_sp.lcLeftOk = True, True
+    assert DesireHelper.lane_change_gate(_SM(cs_sp)) == (True, False)
+    assert DesireHelper.lane_change_gate(_SM(cs_sp, alive=False)) == (False, False)

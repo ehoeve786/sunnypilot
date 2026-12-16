@@ -44,3 +44,17 @@ class TestTeslaRoad:
     sm = make_sm()
     assert road.cap(sm, 10.0, 2.0) <= 2.0
     assert not road.should_stop(sm, 0.0)
+
+  def test_turn_eases_from_outer_lane(self):
+    def turn_sm(left_lane, lane_change='off'):
+      sm = make_sm()
+      sm['carState'].leftBlinker = True
+      sp = sm['carStateSP']
+      sp.stopLineDist, sp.dasLanesValid, sp.dasLeftLane = 60.0, True, left_lane
+      sm['modelV2'].meta.laneChangeState = lane_change
+      return sm
+    a, stop = TeslaRoad(CP).update_e2e(turn_sm(False), 15.0, 0.0, False, 0.0)
+    assert abs(a - (5.56 ** 2 - 15.0 ** 2) / 120.0) < 1e-6 and not stop
+    # a lane further left: a lane change, not a turn
+    assert TeslaRoad(CP).update_e2e(turn_sm(True), 15.0, 0.0, False, 0.0)[0] == 0.0
+    assert TeslaRoad(CP).update_e2e(turn_sm(False, lane_change='laneChangeStarting'), 15.0, 0.0, False, 0.0)[0] == 0.0

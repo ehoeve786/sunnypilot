@@ -465,6 +465,20 @@ struct CarStateSP @0xb86e6369214c01c8 {
   carLatitude @10 :Float64;
   carLongitude @11 :Float64;
   carGpsAge @12 :Float32;  # s since the last car GPS fix
+  # Tesla chassis-bus frames from the DashKit (dashkitd)
+  dasLanesValid @13 :Bool;  # DAS_lanes fresh (< 0.5 s)
+  dasLeftLane @14 :Bool;  # a lane exists to our left
+  dasRightLane @15 :Bool;
+  dasLaneWidth @16 :Float32;  # m
+  dasLanesRaw @17 :UInt64;  # the 8 data bytes, little-endian
+  dasCarLogRaw @18 :UInt64;  # DAS_carLog, 0 when stale
+  dasApDebugRaw @19 :UInt64;  # DAS_autopilotDebug
+  uiMapSpeedRaw @20 :UInt64;  # UI_gpsVehicleSpeed
+  parkAssistRaw @21 :UInt64;  # APP_frontParkAssistData
+  # auto lane change gate: when lcGated, a timer lane change may start only toward a side marked ok
+  lcGated @22 :Bool;
+  lcLeftOk @23 :Bool;
+  lcRightOk @24 :Bool;
 }
 
 struct LiveMapDataSP @0xf416ec09499d9d19 {

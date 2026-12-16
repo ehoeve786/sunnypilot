@@ -1,6 +1,7 @@
 import numpy as np
 from opendbc.car import rate_limit
 from opendbc.car.interfaces import ACCEL_MAX
+from openpilot.cereal import log
 from openpilot.common.realtime import DT_MDL
 
 LAUNCH_MAX_ACCEL = 1.8  # m/s^2, a green release from a light stop
@@ -8,6 +9,9 @@ STOP_LOOKAHEAD = 150.0  # m, DAS_road controls nearer than this are acted on
 RED, GREEN, YELLOW = 1, 2, 3  # DAS_trafficLightColor
 CT_LIGHT = 3  # DAS_trafficControlType
 CT_YIELD = (4, 20, 22)  # yield, T-junctions
+TURN_SPEED_LEFT, TURN_SPEED_RIGHT = 5.56, 4.17  # m/s at the line (20, 15 km/h)
+TURN_LOOKAHEAD = 120.0  # m
+LANE_CHANGING = (log.LaneChangeState.laneChangeStarting, log.LaneChangeState.laneChangeFinishing)
 
 
 def decel(v_from, v_to, d):
@@ -116,6 +120,15 @@ class TeslaRoad:
     self.slow_ok = sp.controlType in CT_YIELD and 2.0 < dist < STOP_LOOKAHEAD and (self.slow_ok or a_slow > -1.5)
     if self.slow_ok and a_slow < -1.0:
       a_e2e = min(a_e2e, a_slow)
+
+    # turning at the next intersection from the outer lane on the signalled side (DAS_lanes shows no lane beyond it, so it
+    # isn't a lane change): ease to the turn speed at the line once ~0.8 m/s^2 is needed, <= 2.0
+    left = cs.leftBlinker
+    outer = left != cs.rightBlinker and sp.dasLanesValid and not (sp.dasLeftLane if left else sp.dasRightLane)
+    a_turn = decel(v_ego, TURN_SPEED_LEFT if left else TURN_SPEED_RIGHT, max(dist, 1.0))
+    lane_changing = sm['modelV2'].meta.laneChangeState in LANE_CHANGING
+    if outer and not lane_changing and 2.0 < dist < TURN_LOOKAHEAD and a_turn < -0.8:
+      a_e2e = min(a_e2e, max(a_turn, -2.0))
     return a_e2e, stop_e2e
 
   def cap(self, sm, v_ego, a_target):
