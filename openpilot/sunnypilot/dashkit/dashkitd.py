@@ -17,17 +17,18 @@ import re
 import select
 import signal
 import socket
+import stat
 import termios
 import time
 import tty
 
 import openpilot.cereal.messaging as messaging
-from opendbc.sunnypilot.car.tesla.carstate_ext import DASHKIT_FIFO as FRAMES
 from openpilot.cereal import log
 from openpilot.common.hardware.hw import Paths
 from openpilot.system.loggerd.deleter import get_preserved_segments
 from openpilot.system.loggerd.uploader import listdir_by_creation
 
+FRAMES = '/tmp/dashkit_f'  # opendbc's Tesla carstate_ext DASHKIT_FIFO reads it
 PORT = '/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_E0:72:A1:C6:FC:28-if00'
 MIN_GAP = 0.25
 VIDEO = os.path.join(Paths.log_root(), '*', '[def]camera.hevc')
@@ -231,6 +232,9 @@ def listener(port, backlog):
 
 
 def reader():
+  with contextlib.suppress(FileNotFoundError):
+    if not stat.S_ISFIFO(os.stat(FRAMES).st_mode):  # a plain file there would keep old frames
+      os.remove(FRAMES)
   with contextlib.suppress(FileExistsError):
     os.mkfifo(FRAMES)
   ff, ff_t = None, 0  # FRAMES, open while card reads it; when it was last tried

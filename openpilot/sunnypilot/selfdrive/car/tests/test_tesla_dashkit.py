@@ -61,6 +61,16 @@ class TestTeslaDashKit:
     sp = self.update(t + 3 * S)
     assert sp.lcLeftOk and sp.lcRightOk
 
-  def test_gate_closed_without_dashkit(self):
+  def test_no_dashkit(self):
+    # never seen: stock lane changes; seen, then gone: closed
     sp = self.gate(10 * S)
+    assert not sp.lcGated and not sp.dasLanesValid
+    self.update(10 * S)
+    sp = self.gate(20 * S)
     assert sp.lcGated and not sp.dasLanesValid and not sp.lcLeftOk and not sp.lcRightOk
+
+  def test_cut_lines(self):
+    DashKitFrames.parse(b'F,239,0300\n', 5)
+    DashKitFrames.parse(b'F,5d9,%s\n' % (b'04' * 9), 5)
+    DashKitFrames.parse(b'F,247,01\n', 5)
+    assert list(DashKitFrames.frames) == [0x247]
