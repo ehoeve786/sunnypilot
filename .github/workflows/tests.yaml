@@ -93,7 +93,8 @@ jobs:
 
   build_mac:
     name: build macOS
-    # macos-15 (arm64): macos-latest (macos-26) often finds no hosted runner; x86 Macs aren't supported
+    # macos-15 (arm64): macos-latest (macos-26) often finds no hosted runner; x86 Macs aren't supported.
+    # TODO: back to macos-latest once its runners are reliable, before macos-15 is retired
     runs-on: ${{ ((github.repository == 'commaai/openpilot') && ((github.event_name != 'pull_request') || (github.event.pull_request.head.repo.full_name == 'commaai/openpilot'))) && 'namespace-profile-macos-8x14' || 'macos-15' }}
     steps:
     - uses: actions/checkout@v7
@@ -102,12 +103,15 @@ jobs:
         FILTERED=$(echo "$PATH" | tr ':' '\n' | grep -v '/opt/homebrew' | tr '\n' ':')
         echo "PATH=${FILTERED}/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" >> $GITHUB_ENV
     - run: ./tools/op.sh setup
+    - id: image
+      run: echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
     - name: Restore scons cache
       uses: actions/cache@v6
       with:
         path: /tmp/scons_cache
-        key: scons-${{ runner.os }}-${{ github.job }}-${{ github.sha }}
-        restore-keys: scons-${{ runner.os }}-${{ github.job }}-
+        # per image, so objects built against another macOS SDK aren't reused
+        key: scons-${{ steps.image.outputs.os }}-${{ github.job }}-${{ github.sha }}
+        restore-keys: scons-${{ steps.image.outputs.os }}-${{ github.job }}-
     - name: Building openpilot
       run: scons
 
