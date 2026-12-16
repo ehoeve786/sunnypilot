@@ -24,8 +24,15 @@ class TestTeslaRoad:
 
   def test_red_ignored_when_lead_drives_through(self):
     road = TeslaRoad(CP)
+    road.update_e2e(make_sm(light=RED, dist=40.0, lead_d=35.0, lead_v=10.0), 10.0, 0.0, False, 0.0)
+    assert not road.light_ignore
     road.update_e2e(make_sm(light=RED, dist=40.0, lead_d=50.0, lead_v=10.0), 10.0, 0.0, False, 0.0)
     assert road.light_ignore and not road.light_stop
+
+  def test_red_kept_when_lead_crossed_before_red(self):
+    road = TeslaRoad(CP)
+    road.update_e2e(make_sm(light=RED, dist=40.0, lead_d=50.0, lead_v=10.0), 10.0, 0.0, False, 0.0)
+    assert not road.light_ignore
 
   def test_stops_for_lead_stopped_past_the_line(self):
     road = TeslaRoad(CP)
