@@ -38,7 +38,7 @@ class TeslaRoad:
 
     # gentle catch-up to a lead well past the follow distance (1.45 s + 4 m) that isn't slowing or pulling in
     gap = lead.dRel - (1.45 * v_ego + 4.0)
-    if lead.status and v_ego > 5.0 and gap > 10.0 and lead.vRel > -0.5 and lead.aLeadK > -0.5 and a_e2e > -0.3:
+    if lead.present and v_ego > 5.0 and gap > 10.0 and lead.vRel > -0.5 and lead.aLeadK > -0.5 and a_e2e > -0.3:
       a_e2e = max(a_e2e, min(0.025 * gap, 1.0))
 
     # traffic lights and stop signs: stop at the line on red/yellow, at a stop sign, or before an intersection blocked by a stopped lead
@@ -67,9 +67,9 @@ class TeslaRoad:
     self.light_seen = self.light_seen + DT_MDL if red_or_yellow else 0.0
     self.light_had_yellow = red_or_yellow and (self.light_had_yellow or sp.trafficLight == YELLOW)
     fresh_red = sp.trafficLight == RED and not self.light_had_yellow
-    lead_through = self.light_seen < 2.0 and lead.status and lead.vLead > 3.0 and lead.dRel > dist + 2.0
+    lead_through = self.light_seen < 2.0 and lead.present and lead.vLead > 3.0 and lead.dRel > dist + 2.0
     self.light_ignore = sp.trafficLight == RED and (self.light_ignore or lead_through)
-    blocked = sp.controlType == CT_LIGHT and lead.status and lead.vLead < 1.0 and 2.0 < lead.dRel - dist < 25.0
+    blocked = sp.controlType == CT_LIGHT and lead.present and lead.vLead < 1.0 and 2.0 < lead.dRel - dist < 25.0
     held = self.light_stop and v_ego < 0.3
 
     # yellows here last ~3 s: if we'd reach the line after red, allow up to 3.4 m/s^2
