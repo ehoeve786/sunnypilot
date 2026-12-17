@@ -8,6 +8,7 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
+from openpilot.sunnypilot.selfdrive.controls.lib.e2e_tuning import E2ETuning
 from openpilot.sunnypilot.selfdrive.controls.lib.tesla_road import TeslaRoad
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource
@@ -40,7 +41,9 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.fcw = False
     self.dt = dt
     self.accel_boost = AccelBoost()
-    self.tesla_road = TeslaRoad(CP) if CP.brand == "tesla" else None
+    is_tesla = CP.brand == "tesla"
+    self.tesla_road = TeslaRoad(CP) if is_tesla else None
+    self.e2e_tuning = E2ETuning() if is_tesla else None
 
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
     self.a_cruise = init_a
@@ -112,6 +115,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
 
     output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, output_a_target_mpc, self.a_cruise)
+    if self.e2e_tuning is not None:
+      output_a_target_e2e = self.e2e_tuning.update(sm, v_ego, output_a_target_e2e, output_a_target_mpc, self.a_cruise, v_cruise)
     if self.tesla_road is not None:
       output_a_target_e2e, output_should_stop_e2e = self.tesla_road.update_e2e(sm, v_ego, output_a_target_e2e, output_should_stop_e2e, a_prev)
 

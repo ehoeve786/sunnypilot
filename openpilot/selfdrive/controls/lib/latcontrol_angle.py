@@ -27,8 +27,9 @@ class LatControlAngle(LatControl):
       angle_log.active = True
       angle_steers_des = math.degrees(VM.get_steer_from_curvature(-desired_curvature, CS.vEgo, params.roll))
       angle_steers_des += params.angleOffsetDeg
-      # Tesla: hold the wheel where it is when nearly stopped, unless signaling or the driver steers
-      if self.hold_at_low_speed and CS.vEgo < HOLD_SPEED and not (CS.leftBlinker or CS.rightBlinker or CS.steeringPressed):
+      # Tesla: hold the wheel where it is when nearly stopped, unless the driver steers or signals while moving
+      signaling = (CS.leftBlinker or CS.rightBlinker) and not CS.standstill
+      if self.hold_at_low_speed and CS.vEgo < HOLD_SPEED and not (signaling or CS.steeringPressed):
         if self.hold is None:
           self.hold = float(CS.steeringAngleDeg)
         angle_steers_des = self.hold
