@@ -1,7 +1,8 @@
 from opendbc.car.structs import car
 from openpilot.common.test import OpenpilotTestCase
-from openpilot.cereal import custom, log
+from openpilot.cereal import custom
 from openpilot.selfdrive.controls.lib.longcontrol import LongControl, LongCtrlState, long_control_state_trans
+from openpilot.sunnypilot.selfdrive.controls.lib.tests.test_soft_stop import lead_and_plan
 
 
 class TestLongControlStateTransition(OpenpilotTestCase):
@@ -44,36 +45,29 @@ class TestLongControlStateTransition(OpenpilotTestCase):
                              should_stop=False, brake_pressed=False, cruise_standstill=False)
     assert next_state == LongCtrlState.pid
 
+  def test_starting(self):
+    CP_SP = custom.CarParamsSP.new_message()
+    for current_state in (LongCtrlState.off, LongCtrlState.stopping):
+      next_state = long_control_state_trans(CP_SP, True, current_state, should_stop=False, brake_pressed=False,
+                                            cruise_standstill=False, starting_state=True, started=False)
+      assert next_state == LongCtrlState.starting
+    for should_stop, started, expected in ((False, False, LongCtrlState.starting), (False, True, LongCtrlState.pid),
+                                           (True, False, LongCtrlState.stopping)):
+      next_state = long_control_state_trans(CP_SP, True, LongCtrlState.starting, should_stop=should_stop, brake_pressed=False,
+                                            cruise_standstill=False, starting_state=True, started=started)
+      assert next_state == expected
+
 
 class TestLaunch:
-  def setup_method(self):
-    self.LoC = LongControl(self.car_params(brand="tesla", startAccel=1.0, vEgoStarting=1.0), custom.CarParamsSP.new_message())
-
-  @staticmethod
-  def car_params(**kwargs):
-    CP = car.CarParams.new_message(**kwargs)
+  def test_start_accel_until_starting_speed(self):
+    CP = car.CarParams.new_message(brand='tesla', startingState=True, startAccel=1.0, vEgoStarting=1.0)
     CP.longitudinalTuning.kiBP, CP.longitudinalTuning.kiV = [0.0], [0.0]
-    return CP
-
-  def step(self, v, a_target, lead=None):
-    CS = car.CarState.new_message(vEgo=v, aEgo=0.0, standstill=v < 0.01)
-    return self.LoC.update(True, CS, a_target, False, (-3.5, 2.0), lead=lead or log.RadarState.LeadData.new_message(),
-                           plan=log.LongitudinalPlan.new_message())
-
-  def test_push_from_standstill_until_starting_speed(self):
-    assert self.step(0.0, 0.3) == 1.0
-    assert self.step(0.6, 0.3) == 1.0
-    assert self.step(1.2, 0.3) == 0.3
-    # no push again until the car stops
-    assert self.step(0.6, 0.3) == 0.3
-
-  def test_no_push_when_plan_holds_or_lead_stopped_close(self):
-    assert self.step(0.0, 0.0) <= 0.0
-    lead = log.RadarState.LeadData.new_message(present=True, dRel=5.0, vLead=0.2)
-    assert self.step(0.0, 0.3, lead) == 0.3
-    lead.vLead = 1.5
-    assert self.step(0.0, 0.3, lead) == 1.0
-
-  def test_no_push_without_start_accel(self):
-    self.LoC = LongControl(self.car_params(brand="toyota"), custom.CarParamsSP.new_message())
-    assert self.step(0.0, 0.3) == 0.3
+    LoC = LongControl(CP, custom.CarParamsSP.new_message())
+    lead, plan = lead_and_plan(a_target=0.3, end_speed=3.0)
+    CS = car.CarState.new_message(vEgo=0.0, standstill=True)
+    assert LoC.update(True, CS, 0.3, False, (-3.5, 2.0), lead=lead, plan=plan) == 1.0
+    assert LoC.long_control_state == LongCtrlState.starting
+    assert LoC.update(True, CS, 0.0, False, (-3.5, 2.0), lead=lead, plan=plan) == 0.0  # plan holds: no push
+    CS.vEgo, CS.standstill = 1.2, False
+    assert LoC.update(True, CS, 0.3, False, (-3.5, 2.0), lead=lead, plan=plan) == 0.3
+    assert LoC.long_control_state == LongCtrlState.pid
