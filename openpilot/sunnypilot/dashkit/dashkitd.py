@@ -2,9 +2,11 @@
 # DashKit link: USB serial to the DashKit's ESP32, for DashPilot / CanPilot / CANLens (nothing goes on CAN).
 #  - to the DashKit: openpilot state at 10 Hz as COMMA_status "C,1,7f0,<hex>" (byte 0: bit 0 active, bit 2 lane change,
 #    bit 3 MADS active; byte 1: set speed km/h), plus party-bus (bus 2) and Autopilot-side (bus 3) frames, each id <= 4 Hz
-#  - from the DashKit: its chassis bus as candump lines to TCP 62401 clients (CanPilot shows it as can3)
+#  - from the DashKit: its chassis bus as candump lines to TCP 62401 clients (CanPilot shows it as can3), and the chassis
+#    frames card uses (DAS_lanes, DAS_carLog, ...) as "F,<id>,<hex>" lines into the FIFO FRAMES
 #  - DashKit firmware installs from CANLens on TCP 62402, token-checked, see ota()
 #  - every 10 min: delete road-camera video (keeping rlogs/qlogs) to hold LOW_FREE of the log drive free
+import contextlib
 import ctypes
 import gc
 import glob
@@ -15,6 +17,7 @@ import re
 import select
 import signal
 import socket
+import stat
 import termios
 import time
 import tty
@@ -25,6 +28,7 @@ from openpilot.common.hardware.hw import Paths
 from openpilot.system.loggerd.deleter import get_preserved_segments
 from openpilot.system.loggerd.uploader import listdir_by_creation
 
+FRAMES = '/tmp/dashkit_f'  # opendbc's Tesla carstate_ext DASHKIT_FIFO reads it
 PORT = '/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_E0:72:A1:C6:FC:28-if00'
 MIN_GAP = 0.25
 VIDEO = os.path.join(Paths.log_root(), '*', '[def]camera.hevc')
@@ -46,6 +50,8 @@ FRAME = re.compile(rb'^(A,0|E,0|E,1),([0-9a-f]+),([0-9a-f]*)\r?$', re.M)
 CANPILOT_BUS = {b'A,0': b'3', b'E,0': b'131', b'E,1': b'132'}
 # its metrics ("M"), build ("V") and log ("G", "g" continues a line), as "diag dashkit <line>" (candump readers skip them)
 STATUS = re.compile(rb'^([MVGg],[^\r\n]*)\r?$', re.M)
+# the chassis frames card uses ("F": older firmware's form of the same frames)
+TAP = re.compile(rb'^(?:A,0|F),(239|5d9|247|2f8|34b),([0-9a-f]*)\r?$', re.M)
 
 
 def paused():
@@ -226,6 +232,12 @@ def listener(port, backlog):
 
 
 def reader():
+  with contextlib.suppress(FileNotFoundError):
+    if not stat.S_ISFIFO(os.stat(FRAMES).st_mode):  # a plain file there would keep old frames
+      os.remove(FRAMES)
+  with contextlib.suppress(FileExistsError):
+    os.mkfifo(FRAMES)
+  ff, ff_t = None, 0  # FRAMES, open while card reads it; when it was last tried
   server, installs = listener(SERVE, 4), listener(OTA_SERVE, 1)
   clients = []
   ask_t = 0
@@ -310,6 +322,18 @@ def reader():
             if sent != len(out):  # gone, or behind: a cut line ends its stream
               c.close()
               clients.remove(c)
+        if ff is None and t - ff_t > 1e9:
+          ff_t = t
+          with contextlib.suppress(OSError):
+            ff = os.open(FRAMES, os.O_WRONLY | os.O_NONBLOCK)  # ENXIO until card has it open
+        if ff is not None and (f := b''.join(b'F,%s,%s\n' % m.groups() for m in TAP.finditer(chunk))):
+          try:
+            os.write(ff, f)
+          except BlockingIOError:
+            pass
+          except OSError:
+            os.close(ff)
+            ff = None
     except OSError:
       pass
     os.close(fd)

@@ -108,13 +108,14 @@ class AutoLaneChangeController:
     return bool(self.lane_change_wait_timer > self.lane_change_delay)
 
   def update_lane_change(self, blindspot_detected: bool, edge_detected: bool, brake_pressed: bool,
-                         torque_applied: bool = False) -> None:
+                         torque_applied: bool = False, side_ok: bool = True) -> None:
     if brake_pressed and not self.prev_brake_pressed:
       self.prev_brake_pressed = brake_pressed
 
     self.update_lane_change_timers(blindspot_detected, edge_detected)
 
-    self.auto_lane_change_allowed = self.update_allowed()
+    # side_ok: the car's own gate for the signaled side (Tesla); a nudge isn't gated
+    self.auto_lane_change_allowed = self.update_allowed() and side_ok
 
     # BSM always blocks. Edge blocks auto mode but nudge can override.
     if blindspot_detected:
