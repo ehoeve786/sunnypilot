@@ -9,6 +9,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.soft_stop import SoftStop
 CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
 
 LongCtrlState = car.CarControl.Actuators.LongControlState
+START_ACCEL_MIN = 0.2  # m/s^2 of planned accel before the startAccel push; a creep stays a creep
 
 
 def long_control_state_trans(CP_SP, active, long_control_state,
@@ -27,19 +28,19 @@ def long_control_state_trans(CP_SP, active, long_control_state,
     if long_control_state == LongCtrlState.off:
       if not starting_condition:
         long_control_state = LongCtrlState.stopping
-      elif starting_state:
+      elif starting_state and not started:
         long_control_state = LongCtrlState.starting
       else:
         long_control_state = LongCtrlState.pid
 
     elif long_control_state == LongCtrlState.stopping:
-      if starting_condition and starting_state:
+      if starting_condition and starting_state and not started:
         long_control_state = LongCtrlState.starting
       elif starting_condition:
         long_control_state = LongCtrlState.pid
 
     elif long_control_state == LongCtrlState.starting:
-      if should_stop:
+      if not starting_condition:
         long_control_state = LongCtrlState.stopping
       elif started:
         long_control_state = LongCtrlState.pid
@@ -77,7 +78,7 @@ class LongControl:
     self.long_control_state = long_control_state_trans(self.CP_SP, active, self.long_control_state,
                                                        hold, CS.brakePressed,
                                                        CS.cruiseState.standstill, self.CP.startingState,
-                                                       CS.vEgo > self.CP.vEgoStarting)
+                                                       CS.vEgo > self.CP.vEgoStarting or stop)  # soft stop runs in pid
     soft = stop and self.long_control_state == LongCtrlState.pid and not freeze_integrator
     if self.soft_stop is not None and not soft:
       self.soft_stop.reset()
@@ -95,7 +96,7 @@ class LongControl:
 
     elif self.long_control_state == LongCtrlState.starting:
       # pull away with at least startAccel while the plan wants to go
-      output_accel = max(a_target, self.CP.startAccel) if a_target > 0.0 else a_target
+      output_accel = max(a_target, self.CP.startAccel) if a_target > START_ACCEL_MIN else a_target
       self.reset()
 
     elif soft:
