@@ -114,9 +114,9 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.a_cruise = get_cruise_accel(v_cruise, v_ego, self.a_cruise, self.dt)
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
 
+    output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, output_a_target_mpc, self.a_cruise)
     if self.e2e_tuning is not None:
       output_a_target_e2e = self.e2e_tuning.update(sm, v_ego, output_a_target_e2e, output_a_target_mpc, self.a_cruise, v_cruise)
-    output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, output_a_target_mpc, self.a_cruise)
     if self.tesla_road is not None:
       output_a_target_e2e, output_should_stop_e2e = self.tesla_road.update_e2e(sm, v_ego, output_a_target_e2e, output_should_stop_e2e, a_prev)
 

@@ -24,7 +24,7 @@ FOLLOW_SPEED_BP = [1.0, 3.0]  # m/s
 FOLLOW_ACCEL_BP = [-0.5, -0.1]  # model accel
 MIN_LEAD_PROB = 0.5
 MAX_LAT_ACCEL = 1.5  # m/s^2, neither boost in curves
-BOOST_RISE = 1.0  # m/s^3; a boost drops at once
+BOOST_RISE, BOOST_FALL = 1.0, 2.5  # m/s^3; the boost drops at once when the model brakes
 
 
 def follow_accel_max(personality):
@@ -44,7 +44,8 @@ class E2ETuning:
 
   def update(self, sm, v_ego, a_model, a_mpc, a_cruise, v_cruise):
     target = self.boost_target(sm, v_ego, a_model, a_mpc, a_cruise, v_cruise)
-    self.boost = min(target, self.boost + BOOST_RISE * DT_MDL)
+    fall = self.boost if a_model < -0.5 else BOOST_FALL * DT_MDL
+    self.boost = float(np.clip(target, self.boost - fall, self.boost + BOOST_RISE * DT_MDL))
     return a_model + self.boost
 
   def boost_target(self, sm, v_ego, a_model, a_mpc, a_cruise, v_cruise):
@@ -56,22 +57,22 @@ class E2ETuning:
     model_v = np.asarray(md.velocity.x)
     if model_v.min() <= 0.5:  # model plans a stop
       return 0.0
-    v_model = float(np.interp(MODEL_SPEED_T, T_IDXS, model_v))
+    v_short = min(model_v[:N_SHORT].min(), float(np.interp(MODEL_SPEED_T, T_IDXS, model_v)))  # lowest model speed within 5 s
 
-    weight = np.interp(a_model, ACCEL_INTENT_BP, [0.0, 1.0]) * np.interp(v_model - v_ego, SPEED_INTENT_BP, [0.0, 1.0])
+    weight = np.interp(a_model, ACCEL_INTENT_BP, [0.0, 1.0]) * np.interp(v_short - v_ego, SPEED_INTENT_BP, [0.0, 1.0])
     a_conv = float(np.clip((v_cruise - v_ego) / CRUISE_TAU, 0.0, CRUISE_ACCEL_MAX))
     boost = weight * max(a_conv - a_model, 0.0)
 
     if self.distance_control:
-      boost = max(boost, self.follow_boost(sm, v_ego, a_model, min(a_mpc, a_cruise), model_v, v_model))
+      boost = max(boost, self.follow_boost(sm, v_ego, a_model, min(a_mpc, a_cruise), v_short))
     return float(boost)
 
   @staticmethod
-  def follow_boost(sm, v_ego, a_model, a_limit, model_v, v_model):
+  def follow_boost(sm, v_ego, a_model, a_limit, v_short):
     lead = sm['radarState'].leadOne
     if not (lead.present and lead.modelProb > MIN_LEAD_PROB and lead.dRel > 0.0 and lead.vLead > 1.0 and lead.aLeadK >= -0.5):
       return 0.0
-    if min(model_v[:N_SHORT].min(), v_model) < v_ego - 1.0:  # model slowing within 5 s
+    if v_short < v_ego - 1.0:  # model slowing
       return 0.0
 
     personality = sm['selfdriveState'].personality

@@ -56,3 +56,10 @@ class TestE2ETuning:
 
   def test_capped_by_lead_plan(self):
     assert abs(run(make_sm(10.0, lead_d=80.0, lead_v=10.0), 10.0, 0.0, 0.1, 1.0, 10.0) - 0.1) < 1e-9
+
+  def test_boost_drops_when_model_brakes(self):
+    t = E2ETuning(distance_control=False)
+    for _ in range(40):
+      t.update(make_sm(20.0), 20.0, 0.0, 2.0, 2.0, 30.0)
+    assert t.update(make_sm(20.0), 20.0, -1.0, 2.0, 2.0, 30.0) == -1.0  # at once
+    assert t.update(make_sm(20.0), 20.0, -0.4, 2.0, 2.0, 30.0) == -0.4
