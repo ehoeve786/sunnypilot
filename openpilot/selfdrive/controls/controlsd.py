@@ -136,7 +136,8 @@ class Controls(ControlsExt):
     pid_accel_limits = self.CI.get_pid_accel_limits(self.CP, self.CP_SP, CS.vEgo, CS.vCruise * CV.KPH_TO_MS)
     override_longitudinal = any(e.overrideLongitudinal for e in self.sm['onroadEvents'])
     actuators.accel = float(self.LoC.update(CC.longActive, CS, long_plan.aTarget, long_plan.shouldStop,
-                                            pid_accel_limits, freeze_integrator=override_longitudinal))
+                                            pid_accel_limits, freeze_integrator=override_longitudinal,
+                                            lead=self.sm['radarState'].leadOne, plan=long_plan))
 
     # Steering PID loop and lateral MPC
     # Reset desired curvature to current to avoid violating the limits on engage
