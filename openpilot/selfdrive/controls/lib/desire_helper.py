@@ -33,7 +33,15 @@ class DesireHelper:
   def get_lane_change_direction(CS):
     return LaneChangeDirection.left if CS.leftBlinker else LaneChangeDirection.right
 
-  def update(self, carstate, lateral_active, lane_change_prob, left_edge_detected=False, right_edge_detected=False):
+  @staticmethod
+  def lane_change_gate(sm):
+    """Per-side auto lane change gate from carStateSP (left_ok, right_ok), or None when the car has none. Stale: closed."""
+    cs_sp = sm['carStateSP']
+    if not cs_sp.lcGated:
+      return None
+    return (cs_sp.lcLeftOk, cs_sp.lcRightOk) if sm.alive['carStateSP'] else (False, False)
+
+  def update(self, carstate, lateral_active, lane_change_prob, left_edge_detected=False, right_edge_detected=False, lc_gate=None):
     self.alc.update_params()
     self.lane_turn_controller.update_params()
     v_ego = carstate.vEgo
@@ -70,7 +78,8 @@ class DesireHelper:
         edge_detected = ((left_edge_detected and self.lane_change_direction == LaneChangeDirection.left) or
                          (right_edge_detected and self.lane_change_direction == LaneChangeDirection.right))
 
-        self.alc.update_lane_change(blindspot_detected, edge_detected, carstate.brakePressed, torque_applied)
+        side_ok = lc_gate is None or lc_gate[self.lane_change_direction == LaneChangeDirection.right]
+        self.alc.update_lane_change(blindspot_detected, edge_detected, carstate.brakePressed, torque_applied, side_ok)
 
         if not one_blinker or below_lane_change_speed:
           self.lane_change_state = LaneChangeState.off
