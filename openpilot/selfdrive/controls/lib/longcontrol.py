@@ -102,7 +102,7 @@ class LongControl:
       output_accel = max(a_target, START_ACCEL) if a_target > START_ACCEL_MIN else a_target
       self.reset()
 
-    elif soft:
+    elif soft and self.soft_stop is not None:
       output_accel = self.soft_stop.update(a_target, CS.vEgo, lead, should_stop, self.last_output_accel)
       self.reset()
 
