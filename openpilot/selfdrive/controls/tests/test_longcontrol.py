@@ -89,4 +89,4 @@ class TestLaunch:
     lead, plan = lead_and_plan(lead_d=3.0)
     LoC.update(True, CS, -0.5, False, (-3.5, 2.0), lead=lead, plan=plan)
     assert LoC.long_control_state == LongCtrlState.pid
-    assert LoC.soft_stop.engaged
+    assert LoC.soft_stop is not None and LoC.soft_stop.engaged

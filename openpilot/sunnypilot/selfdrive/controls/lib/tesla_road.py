@@ -12,6 +12,8 @@ CT_YIELD = (4, 20, 22)  # yield, T-junctions
 TURN_SPEED_LEFT, TURN_SPEED_RIGHT = 5.56, 4.17  # m/s at the line (20, 15 km/h)
 TURN_LOOKAHEAD = 120.0  # m
 LANE_CHANGING = (log.LaneChangeState.laneChangeStarting, log.LaneChangeState.laneChangeFinishing)
+# kg, curb mass plus 136 kg cargo; opendbc dropped CarParams.mass (opendbc #3858)
+TESLA_MASS = {"TESLA_MODEL_3": 2035.0, "TESLA_MODEL_Y": 2208.0, "TESLA_MODEL_X": 2631.0}
 
 
 def decel(v_from, v_to, d):
@@ -23,7 +25,7 @@ class TeslaRoad:
   """Planner use of Tesla's DAS_road, regen, wet-road and wheelspin signals (carStateSP)."""
 
   def __init__(self, CP):
-    self.mass = CP.mass
+    self.mass = TESLA_MASS.get(CP.carFingerprint, TESLA_MASS["TESLA_MODEL_Y"])
     self.light_stop = self.light_brake = self.sign_coast = self.sign_done = False
     self.light_ignore = self.light_had_yellow = self.lead_short = self.slow_ok = self.wet = False
     self.light_green = self.light_yellow = self.light_seen = self.green_launch = self.slip_t = self.light_a = 0.0
