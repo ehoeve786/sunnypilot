@@ -9,10 +9,14 @@ from openpilot.sunnypilot.selfdrive.controls.lib.soft_stop import SoftStop
 CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
 
 LongCtrlState = car.CarControl.Actuators.LongControlState
+# Tesla pull-away: at least START_ACCEL until V_EGO_STARTING once the plan asks for more than START_ACCEL_MIN
+START_ACCEL = 1.0  # m/s^2
+V_EGO_STARTING = 1.0  # m/s
+START_ACCEL_MIN = 0.2  # m/s^2, a creep stays a creep
 
 
 def long_control_state_trans(CP_SP, active, long_control_state,
-                             should_stop, brake_pressed, cruise_standstill):
+                             should_stop, brake_pressed, cruise_standstill, starting_state=False, started=True):
   # Gas Interceptor
   cruise_standstill = cruise_standstill and not CP_SP.enableGasInterceptor
 
@@ -27,11 +31,21 @@ def long_control_state_trans(CP_SP, active, long_control_state,
     if long_control_state == LongCtrlState.off:
       if not starting_condition:
         long_control_state = LongCtrlState.stopping
+      elif starting_state and not started:
+        long_control_state = LongCtrlState.starting
       else:
         long_control_state = LongCtrlState.pid
 
     elif long_control_state == LongCtrlState.stopping:
-      if starting_condition:
+      if starting_condition and starting_state and not started:
+        long_control_state = LongCtrlState.starting
+      elif starting_condition:
+        long_control_state = LongCtrlState.pid
+
+    elif long_control_state == LongCtrlState.starting:
+      if not starting_condition:
+        long_control_state = LongCtrlState.stopping
+      elif started:
         long_control_state = LongCtrlState.pid
 
     elif long_control_state == LongCtrlState.pid:
@@ -49,6 +63,7 @@ class LongControl:
                              rate=1 / DT_CTRL)
     self.last_output_accel = 0.0
     self.soft_stop = SoftStop() if CP.brand == "tesla" else None
+    self.starting_state = CP.brand == "tesla"
 
   def reset(self):
     self.pid.reset()
@@ -66,7 +81,8 @@ class LongControl:
       hold = should_stop and SoftStop.holding(CS.vEgo, CS.standstill)
     self.long_control_state = long_control_state_trans(self.CP_SP, active, self.long_control_state,
                                                        hold, CS.brakePressed,
-                                                       CS.cruiseState.standstill)
+                                                       CS.cruiseState.standstill, self.starting_state,
+                                                       CS.vEgo > V_EGO_STARTING or stop)  # soft stop runs in pid
     soft = stop and self.long_control_state == LongCtrlState.pid and not freeze_integrator
     if self.soft_stop is not None and not soft:
       self.soft_stop.reset()
@@ -80,6 +96,10 @@ class LongControl:
         output_accel = min(output_accel, 0.0)
         # TODO: can we just go straight to stopAccel?
         output_accel -= 1.0 * DT_CTRL  # m/s^2/s while trying to stop
+      self.reset()
+
+    elif self.long_control_state == LongCtrlState.starting:
+      output_accel = max(a_target, START_ACCEL) if a_target > START_ACCEL_MIN else a_target
       self.reset()
 
     elif soft:
