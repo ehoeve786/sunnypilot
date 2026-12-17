@@ -1,9 +1,9 @@
+from opendbc.car.structs import car
 import openpilot.cereal.messaging as messaging
 from openpilot.sunnypilot.selfdrive.controls.lib.tesla_road import TeslaRoad, CT_LIGHT, GREEN, RED
 
 
-class CP:
-  mass = 2000.0
+CP = car.CarParams.new_message(brand='tesla', carFingerprint='TESLA_MODEL_Y')  # real struct, so a removed field fails here
 
 
 def make_sm(light=0, dist=0.0, lead_d=None, lead_v=0.0):
