@@ -2,6 +2,7 @@ import numpy as np
 
 from openpilot.cereal import log
 from openpilot.common.params import Params
+from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import get_safe_obstacle_distance, get_stopped_equivalence_factor, get_T_FOLLOW
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.sunnypilot.selfdrive.controls.lib.tesla_road import LANE_CHANGING
@@ -22,7 +23,8 @@ FOLLOW_EXCESS_BP = [2.0, 10.0]  # m past the follow distance: none, full
 FOLLOW_SPEED_BP = [1.0, 3.0]  # m/s
 FOLLOW_ACCEL_BP = [-0.5, -0.1]  # model accel
 MIN_LEAD_PROB = 0.5
-MAX_LAT_ACCEL = 1.5  # m/s^2
+MAX_LAT_ACCEL = 1.5  # m/s^2, neither boost in curves
+BOOST_RISE = 1.0  # m/s^3; a boost drops at once
 
 
 def follow_accel_max(personality):
@@ -34,32 +36,42 @@ class E2ETuning:
   The cruise and lead MPC candidates still cap the result."""
 
   def __init__(self, distance_control=None):
-    self.distance_control = Params().get_bool("E2EDistanceControl") if distance_control is None else distance_control
+    if distance_control is None:
+      params = Params()
+      distance_control = params.get("E2EDistanceControl") is None or params.get_bool("E2EDistanceControl")  # unset: on
+    self.distance_control = distance_control
+    self.boost = 0.0
 
   def update(self, sm, v_ego, a_model, a_mpc, a_cruise, v_cruise):
+    target = self.boost_target(sm, v_ego, a_model, a_mpc, a_cruise, v_cruise)
+    self.boost = min(target, self.boost + BOOST_RISE * DT_MDL)
+    return a_model + self.boost
+
+  def boost_target(self, sm, v_ego, a_model, a_mpc, a_cruise, v_cruise):
     md = sm['modelV2']
-    if len(md.velocity.x) != len(T_IDXS):
-      return a_model
+    if len(md.velocity.x) != len(T_IDXS) or md.action.shouldStop:
+      return 0.0
+    if md.meta.laneChangeState in LANE_CHANGING or abs(md.action.desiredCurvature) * v_ego ** 2 > MAX_LAT_ACCEL:
+      return 0.0
     model_v = np.asarray(md.velocity.x)
+    if model_v.min() <= 0.5:  # model plans a stop
+      return 0.0
     v_model = float(np.interp(MODEL_SPEED_T, T_IDXS, model_v))
 
     weight = np.interp(a_model, ACCEL_INTENT_BP, [0.0, 1.0]) * np.interp(v_model - v_ego, SPEED_INTENT_BP, [0.0, 1.0])
     a_conv = float(np.clip((v_cruise - v_ego) / CRUISE_TAU, 0.0, CRUISE_ACCEL_MAX))
-    a_out = a_model + weight * max(a_conv - a_model, 0.0)
+    boost = weight * max(a_conv - a_model, 0.0)
 
     if self.distance_control:
-      a_out = max(a_out, a_model + self.follow_boost(sm, md, v_ego, a_model, min(a_mpc, a_cruise), model_v, v_model))
-    return a_out
+      boost = max(boost, self.follow_boost(sm, v_ego, a_model, min(a_mpc, a_cruise), model_v, v_model))
+    return float(boost)
 
   @staticmethod
-  def follow_boost(sm, md, v_ego, a_model, a_limit, model_v, v_model):
+  def follow_boost(sm, v_ego, a_model, a_limit, model_v, v_model):
     lead = sm['radarState'].leadOne
     if not (lead.present and lead.modelProb > MIN_LEAD_PROB and lead.dRel > 0.0 and lead.vLead > 1.0 and lead.aLeadK >= -0.5):
       return 0.0
-    if md.meta.laneChangeState in LANE_CHANGING or abs(md.action.desiredCurvature) * v_ego ** 2 > MAX_LAT_ACCEL:
-      return 0.0
-    # model slowing within 5 s or planning a stop
-    if min(model_v[:N_SHORT].min(), v_model) < v_ego - 1.0 or model_v.min() <= 0.5:
+    if min(model_v[:N_SHORT].min(), v_model) < v_ego - 1.0:  # model slowing within 5 s
       return 0.0
 
     personality = sm['selfdriveState'].personality
