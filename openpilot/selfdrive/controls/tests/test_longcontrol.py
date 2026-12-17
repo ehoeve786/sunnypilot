@@ -65,7 +65,7 @@ class TestLongControlStateTransition(OpenpilotTestCase):
 
 class TestLaunch:
   def test_start_accel_until_starting_speed(self):
-    CP = car.CarParams.new_message(brand='tesla', startingState=True, startAccel=1.0, vEgoStarting=1.0)
+    CP = car.CarParams.new_message(brand='tesla')
     CP.longitudinalTuning.kiBP, CP.longitudinalTuning.kiV = [0.0], [0.0]
     LoC = LongControl(CP, custom.CarParamsSP.new_message())
     lead, plan = lead_and_plan(a_target=0.3, end_speed=3.0)
@@ -78,7 +78,7 @@ class TestLaunch:
     assert LoC.long_control_state == LongCtrlState.pid
 
   def test_soft_stop_takes_over_while_starting(self):
-    CP = car.CarParams.new_message(brand='tesla', startingState=True, startAccel=1.0, vEgoStarting=1.0)
+    CP = car.CarParams.new_message(brand='tesla')
     CP.longitudinalTuning.kiBP, CP.longitudinalTuning.kiV = [0.0], [0.0]
     LoC = LongControl(CP, custom.CarParamsSP.new_message())
     CS = car.CarState.new_message(vEgo=0.0, standstill=True)

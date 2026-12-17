@@ -9,7 +9,10 @@ from openpilot.sunnypilot.selfdrive.controls.lib.soft_stop import SoftStop
 CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
 
 LongCtrlState = car.CarControl.Actuators.LongControlState
-START_ACCEL_MIN = 0.2  # m/s^2 of planned accel before the startAccel push; a creep stays a creep
+# Tesla pull-away: at least START_ACCEL until V_EGO_STARTING once the plan asks for more than START_ACCEL_MIN
+START_ACCEL = 1.0  # m/s^2
+V_EGO_STARTING = 1.0  # m/s
+START_ACCEL_MIN = 0.2  # m/s^2, a creep stays a creep
 
 
 def long_control_state_trans(CP_SP, active, long_control_state,
@@ -60,6 +63,7 @@ class LongControl:
                              rate=1 / DT_CTRL)
     self.last_output_accel = 0.0
     self.soft_stop = SoftStop() if CP.brand == "tesla" else None
+    self.starting_state = CP.brand == "tesla"
 
   def reset(self):
     self.pid.reset()
@@ -77,8 +81,8 @@ class LongControl:
       hold = should_stop and SoftStop.holding(CS.vEgo, CS.standstill)
     self.long_control_state = long_control_state_trans(self.CP_SP, active, self.long_control_state,
                                                        hold, CS.brakePressed,
-                                                       CS.cruiseState.standstill, self.CP.startingState,
-                                                       CS.vEgo > self.CP.vEgoStarting or stop)  # soft stop runs in pid
+                                                       CS.cruiseState.standstill, self.starting_state,
+                                                       CS.vEgo > V_EGO_STARTING or stop)  # soft stop runs in pid
     soft = stop and self.long_control_state == LongCtrlState.pid and not freeze_integrator
     if self.soft_stop is not None and not soft:
       self.soft_stop.reset()
@@ -95,8 +99,7 @@ class LongControl:
       self.reset()
 
     elif self.long_control_state == LongCtrlState.starting:
-      # pull away with at least startAccel while the plan wants to go
-      output_accel = max(a_target, self.CP.startAccel) if a_target > START_ACCEL_MIN else a_target
+      output_accel = max(a_target, START_ACCEL) if a_target > START_ACCEL_MIN else a_target
       self.reset()
 
     elif soft:
