@@ -15,9 +15,7 @@ def make_sm(v_model, lead_d=None, lead_v=0.0):
 
 
 def tuning(distance_control=True):
-  t = E2ETuning()
-  t.distance_control = distance_control
-  return t
+  return E2ETuning(distance_control=distance_control)
 
 
 class TestE2ETuning:

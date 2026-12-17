@@ -41,8 +41,9 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.fcw = False
     self.dt = dt
     self.accel_boost = AccelBoost()
-    self.tesla_road = TeslaRoad(CP) if CP.brand == "tesla" else None
-    self.e2e_tuning = E2ETuning() if CP.brand == "tesla" else None
+    is_tesla = CP.brand == "tesla"
+    self.tesla_road = TeslaRoad(CP) if is_tesla else None
+    self.e2e_tuning = E2ETuning() if is_tesla else None
 
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
     self.a_cruise = init_a
