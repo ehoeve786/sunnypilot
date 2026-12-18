@@ -1,0 +1,137 @@
+from itertools import pairwise
+from types import SimpleNamespace
+
+from opendbc.car import DT_CTRL, structs
+from opendbc.car.tesla.carcontroller import CarController, get_safety_CP
+from opendbc.car.tesla.carstate import CarState
+from opendbc.car.tesla.interface import CarInterface
+from opendbc.car.tesla.values import CAR, DBC
+from opendbc.car.vehicle_model import VehicleModel
+from opendbc.sunnypilot.car.tesla.coop_steering import CoopSteeringCarController, RestTorqueLearner, DT_LAT_CTRL, \
+                                                       STEER_OVERRIDE_MAX_LAT_ACCEL, STEER_OVERRIDE_MIN_TORQUE, STEER_OVERRIDE_RELEASE_JERK, \
+                                                       STEER_REST_TORQUE_MAX, get_max_holding_torque, get_override_torque_to_angle, \
+                                                       get_steer_from_lat_accel
+from opendbc.sunnypilot.car.tesla.hands_on_pause import HandsOnPause, RESUME_HANDS_OFF_TIME
+from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
+from openpilot.common.test import OpenpilotTestCase
+
+MSG_DAS_steeringControl = 0x488
+PARKING_SPEED = 3.4  # m/s
+HIGHWAY_SPEED = 25.  # m/s
+
+
+class TestTeslaCoopSteering(OpenpilotTestCase):
+  def setup_method(self):
+    self.VM = VehicleModel(get_safety_CP())
+    self.CP_SP = structs.CarParamsSP(flags=TeslaFlagsSP.COOP_STEERING.value)
+    self.coop = CoopSteeringCarController()
+    self.angle = 0.
+
+  def steer(self, torque, v_ego, seconds):
+    # the wheel follows the command and the planned angle stays at 0
+    angles = [self.angle]
+    for _ in range(round(seconds / DT_LAT_CTRL)):
+      CS = SimpleNamespace(out=SimpleNamespace(steeringTorque=torque, vEgo=v_ego, vEgoRaw=v_ego, steeringAngleDeg=self.angle))
+      self.angle = self.coop.update(0., True, self.CP_SP, CS, self.VM).steeringAngleDeg
+      angles.append(self.angle)
+    return angles
+
+  def test_low_speed_turn_follows_the_hand(self):
+    # without the holding torque cap this torque stops near 230 deg
+    self.steer(1.8, PARKING_SPEED, 4.)
+    turned = self.angle
+    assert turned > 300
+
+    # the capped holding torque keeps the wheel where it is
+    self.steer(STEER_OVERRIDE_MIN_TORQUE + get_max_holding_torque(PARKING_SPEED), PARKING_SPEED, 1.)
+    assert abs(self.angle - turned) < 1.
+
+  def test_small_correction_settles_at_the_torque_angle(self):
+    torque_to_angle = get_override_torque_to_angle(PARKING_SPEED, self.VM, STEER_OVERRIDE_MAX_LAT_ACCEL)
+    self.steer(STEER_OVERRIDE_MIN_TORQUE + 0.3, PARKING_SPEED, 15.)
+    assert abs(self.angle - 0.3 * torque_to_angle) < 1.
+
+  def test_no_holding_torque_cap_at_speed(self):
+    torque_to_angle = get_override_torque_to_angle(HIGHWAY_SPEED, self.VM, STEER_OVERRIDE_MAX_LAT_ACCEL)
+    self.steer(STEER_OVERRIDE_MIN_TORQUE + 1.9, HIGHWAY_SPEED, 5.)
+    assert abs(self.angle - 1.9 * torque_to_angle) < 0.1
+
+  def test_release_is_jerk_limited(self):
+    self.steer(1.5, HIGHWAY_SPEED, 2.)
+    assert self.angle > 1.
+
+    angles = self.steer(0., HIGHWAY_SPEED, 2.)
+    max_step = get_steer_from_lat_accel(STEER_OVERRIDE_RELEASE_JERK * DT_LAT_CTRL, HIGHWAY_SPEED, self.VM)
+    assert max(a - b for a, b in pairwise(angles)) < max_step + 1e-6
+    assert abs(self.angle) < 1e-3
+
+  def test_steering_back_is_not_slowed(self):
+    self.steer(1.5, HIGHWAY_SPEED, 2.)
+    angles = self.steer(-1.5, HIGHWAY_SPEED, 0.1)
+    release_step = get_steer_from_lat_accel(STEER_OVERRIDE_RELEASE_JERK * DT_LAT_CTRL, HIGHWAY_SPEED, self.VM)
+    assert angles[0] - angles[-1] > 2 * release_step * (len(angles) - 1)
+
+  def test_hands_off_never_steers(self):
+    # the learned torque stays inside the deadzone, so letting go can't turn the wheel
+    self.steer(STEER_OVERRIDE_MIN_TORQUE + 0.25, HIGHWAY_SPEED, 180.)
+    assert abs(self.coop.rest_torque_learner.rest_torque) <= STEER_REST_TORQUE_MAX
+
+    self.steer(0., HIGHWAY_SPEED, 5.)
+    assert abs(self.angle) < 1e-3
+
+
+class TestTeslaRestTorqueLearner(OpenpilotTestCase):
+  def test_resting_hand_is_learned(self):
+    learner = RestTorqueLearner()
+    for _ in range(round(180. / DT_LAT_CTRL)):
+      learner.update(0.35, HIGHWAY_SPEED)
+    assert abs(learner.rest_torque - STEER_REST_TORQUE_MAX) < 0.01
+
+    # not removed at parking speeds
+    assert learner.update(0.35, 2.) == 0.35
+
+    # a steering hand is not learned
+    for _ in range(round(180. / DT_LAT_CTRL)):
+      learner.update(-1.5, HIGHWAY_SPEED)
+    assert abs(learner.rest_torque - STEER_REST_TORQUE_MAX) < 0.01
+
+
+class TestTeslaHandsOnPause(OpenpilotTestCase):
+  def test_pause_until_the_driver_lets_go(self):
+    pause = HandsOnPause()
+    resume_frames = round(RESUME_HANDS_OFF_TIME / DT_CTRL)
+    assert not pause.update(2, True)
+    assert pause.update(3, True)
+
+    # holding on keeps it paused, also below level 3
+    assert all(pause.update(2, True) for _ in range(5 * resume_frames))
+
+    # letting go has to last
+    assert all(pause.update(0, False) for _ in range(resume_frames - 1))
+    assert pause.update(1, True)
+    assert all(pause.update(0, False) for _ in range(resume_frames - 1))
+    assert not pause.update(0, False)
+
+  def test_car_controller_pauses_steering(self):
+    CP = CarInterface.get_non_essential_params(CAR.TESLA_MODEL_Y)
+    CP_SP = CarInterface.get_non_essential_params_sp(CP, CAR.TESLA_MODEL_Y)
+    CS = CarState(CP, CP_SP)
+    controller = CarController(DBC[CP.carFingerprint], CP, CP_SP)
+    CC = structs.CarControl.new_message(latActive=True).as_reader()
+
+    def steering_active(hands_on_level, steering_pressed):
+      CS.hands_on_level = hands_on_level
+      CS.out = structs.CarState.new_message(vEgo=10., vEgoRaw=10., steeringPressed=steering_pressed)
+      _, can_sends = controller.update(CC, structs.CarControlSP(), CS, 0)
+      for addr, dat, _ in can_sends:
+        if addr == MSG_DAS_steeringControl:
+          assert (dat[2] >> 5 == 1) == controller.lat_active
+      return controller.lat_active
+
+    assert steering_active(0, False)
+    assert not steering_active(3, True)
+    assert not steering_active(2, True)
+
+    resume_frames = round(RESUME_HANDS_OFF_TIME / DT_CTRL)
+    assert not any(steering_active(0, False) for _ in range(resume_frames - 1))
+    assert steering_active(0, False)
