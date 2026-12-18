@@ -2,9 +2,10 @@ from itertools import pairwise
 from types import SimpleNamespace
 
 from opendbc.car import DT_CTRL, structs
-from opendbc.car.tesla.carcontroller import get_safety_CP
+from opendbc.car.tesla.carcontroller import CarController, get_safety_CP
+from opendbc.car.tesla.carstate import CarState
 from opendbc.car.tesla.interface import CarInterface
-from opendbc.car.tesla.values import CAR
+from opendbc.car.tesla.values import CAR, DBC
 from opendbc.car.vehicle_model import VehicleModel
 from opendbc.sunnypilot.car.tesla.coop_steering import CoopSteeringCarController, RestTorqueLearner, DT_LAT_CTRL, \
                                                        STEER_OVERRIDE_MAX_LAT_ACCEL, STEER_OVERRIDE_MIN_TORQUE, STEER_OVERRIDE_RELEASE_JERK, \
@@ -128,17 +129,18 @@ class TestTeslaHandsOnPause(OpenpilotTestCase):
   def test_car_controller_pauses_steering(self):
     CP = CarInterface.get_non_essential_params(CAR.TESLA_MODEL_Y)
     CP_SP = CarInterface.get_non_essential_params_sp(CP, CAR.TESLA_MODEL_Y)
-    CI = CarInterface(CP, CP_SP)
+    CS = CarState(CP, CP_SP)
+    controller = CarController(DBC[CP.carFingerprint], CP, CP_SP)
     CC = structs.CarControl.new_message(latActive=True).as_reader()
 
     def steering_active(hands_on_level, steering_pressed):
-      CI.CS.hands_on_level = hands_on_level
-      CI.CS.out = structs.CarState.new_message(vEgo=10., vEgoRaw=10., steeringPressed=steering_pressed)
-      _, can_sends = CI.apply(CC, structs.CarControlSP(), 0)
+      CS.hands_on_level = hands_on_level
+      CS.out = structs.CarState.new_message(vEgo=10., vEgoRaw=10., steeringPressed=steering_pressed)
+      _, can_sends = controller.update(CC, structs.CarControlSP(), CS, 0)
       for addr, dat, _ in can_sends:
         if addr == MSG_DAS_steeringControl:
-          assert (dat[2] >> 5 == 1) == CI.CC.lat_active
-      return CI.CC.lat_active
+          assert (dat[2] >> 5 == 1) == controller.lat_active
+      return controller.lat_active
 
     assert steering_active(0, False)
     assert not steering_active(3, True)
