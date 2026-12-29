@@ -1,3 +1,5 @@
+from itertools import pairwise
+
 from opendbc.car import Bus
 from opendbc.car.structs import car
 from opendbc.car.tesla.interface import CarInterface
@@ -38,11 +40,10 @@ class TestTeslaCarState(OpenpilotTestCase):
     assert [(e.type.raw, e.pressed) for e in events] == [(ButtonType.cancel, True), (ButtonType.lkas, True)]
 
   def test_no_button_from_other_cruise_states(self):
-    for state in (4, 3, 13, 4):
+    for prev, state in pairwise((0, 4, 3, 13, 4)):
       self.set(Bus.ap_party, "DAS_control", DAS_accState=state)
       events = self.update()[0].buttonEvents
-      assert all(e.type.raw == ButtonType.cancel for e in events) and len(events) == (13 in (state, getattr(self, 'prev', 0)))
-      self.prev = state
+      assert all(e.type.raw == ButtonType.cancel for e in events) and len(events) == (13 in (prev, state))
 
   def test_messages_that_stop_read_as_nothing(self):
     self.set(Bus.adas, "ID252BMS_powerAvailable", BMS_maxRegenPower=70.0)
@@ -63,7 +64,7 @@ class TestTeslaCarState(OpenpilotTestCase):
   def test_light_color_belongs_to_the_line(self):
     assert self.road(RED, 8.0) == (RED, 8.0)
     # the next light, farther on: neither its distance nor its color until this line's frames are old
-    self.t += FRESH_NS // 2
+    self.t += int(FRESH_NS / 2)
     assert self.road(GREEN, 90.0) == (RED, 8.0)
-    self.t += FRESH_NS
+    self.t += int(FRESH_NS)
     assert self.road(GREEN, 90.0) == (GREEN, 90.0)

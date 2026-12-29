@@ -3,11 +3,13 @@ from opendbc.car import rate_limit
 from opendbc.car.interfaces import ACCEL_MAX
 from openpilot.cereal import log
 from openpilot.common.realtime import DT_MDL
+from openpilot.selfdrive.controls.lib.longcontrol import START_ACCEL_MIN, V_EGO_STARTING
 
 REGEN_DECEL = 1.8  # m/s^2, the most regen gives
 REGEN_DECEL_MIN = 1.0  # m/s^2, regen weaker than this is not worth waiting for
 REGEN_SOFTEN = 0.2  # m/s^2
-SLIP_MAX_ACCEL, SLIP_START_ACCEL = 0.5, 0.15  # m/s^2; below longcontrol's START_ACCEL_MIN, or its pull-away push takes over
+SLIP_MAX_ACCEL = 0.5  # m/s^2
+SLIP_START_ACCEL = START_ACCEL_MIN - 0.05  # m/s^2, too little for the pull-away push
 LAUNCH_MAX_ACCEL = 1.8  # m/s^2, a green release from a light stop
 STOP_LOOKAHEAD = 150.0  # m, DAS_road controls nearer than this are acted on
 RED, GREEN, YELLOW = 1, 2, 3  # DAS_trafficLightColor
@@ -173,7 +175,7 @@ class TeslaRoad:
   def cap(self, sm, v_ego, a_target):
     """Cap the chosen accel: wheelspin, wet road, mid-curve, and the model path's curvature ahead."""
     self.slip_t = 2.0 if sm['carStateSP'].rearSlip > max(0.4, 0.05 * v_ego) else max(self.slip_t - DT_MDL, 0.0)
-    a_slip = SLIP_MAX_ACCEL if v_ego > 1.0 else SLIP_START_ACCEL
+    a_slip = SLIP_MAX_ACCEL if v_ego > V_EGO_STARTING else SLIP_START_ACCEL
     a_target = min(a_target, a_slip if self.slip_t > 0.0 else 1.2 if self.wet else ACCEL_MAX)
 
     # hold speed mid-curve: no accel cap at <= 1.0 m/s^2 lateral, 0.2 at >= 2.5
