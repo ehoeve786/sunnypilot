@@ -71,11 +71,15 @@ def paused():
     return False
 
 
-def open_port(flags):
+def find_port():
+  return min(glob.glob(PORTS), default='')
+
+
+def open_port(port, flags):
   # the DashKit's serial port, ready to use; OSError when it isn't there or goes away meanwhile
   # raw: no echo back to the DashKit, no line-at-a-time reads (TCSANOW: never waits on the port); no HUPCL, so closing the
   # port never drops DTR/RTS (the ESP32-S3's USB-serial resets only on RTS without DTR, but a close shouldn't even try)
-  fd = os.open(min(glob.glob(PORTS), default=''), flags | os.O_NOCTTY)
+  fd = os.open(port, flags | os.O_NOCTTY)
   try:
     a = termios.tcgetattr(fd)
     tty.cfmakeraw(a)
@@ -87,7 +91,7 @@ def open_port(flags):
   return fd
 
 
-def boot_line(until):
+def boot_line(port, until):
   # The DashKit's boot line after an install's restart, or None. It logs to USB only while a host talks to it
   # ("L,1", or the comma status lines this process's writes carry, paused during an install) and logs its boot line
   # again whenever one starts talking: "L,1" once a second until it comes.
@@ -96,7 +100,7 @@ def boot_line(until):
     while time.monotonic() < until:
       if fd is None:
         try:
-          fd = open_port(os.O_RDWR | os.O_NONBLOCK)
+          fd = open_port(port, os.O_RDWR | os.O_NONBLOCK)
         except OSError:  # not back yet
           time.sleep(0.5)
           continue
@@ -162,8 +166,8 @@ def onroad():
   return not Params().get_bool("IsOffroad")
 
 
-def ota(conn, rfd):
-  # one install, on the reader's own port fd; the 62401 stream waits meanwhile
+def ota(conn, port, rfd):
+  # one install, on the reader's own port and its fd; the 62401 stream waits meanwhile
   def say(text):
     try:
       conn.sendall(text.encode() + b'\n')
@@ -209,7 +213,7 @@ def ota(conn, rfd):
     w = None
     try:
       time.sleep(1.0)  # the sender sees the pause within ~0.35 s; its last line goes out whole first
-      w = open_port(os.O_WRONLY | os.O_NONBLOCK)
+      w = open_port(port, os.O_WRONLY | os.O_NONBLOCK)
       until = time.monotonic() + 30
       put(w, b'O,%d\n' % size, until)
       sent, told, buf = 0, 0, b''
@@ -224,7 +228,7 @@ def ota(conn, rfd):
         if not b:  # its USB port went away: it restarted
           if sent < size:
             return say(f'O,error the DashKit restarted during the upload ({sent} of {size} bytes)')
-          line = boot_line(time.monotonic() + BOOT_WAIT)  # its reset reason and slots, for the installer
+          line = boot_line(port, time.monotonic() + BOOT_WAIT)  # its reset reason and slots, for the installer
           if line:
             say('L ' + line)
           return say('O,restarted')
@@ -298,7 +302,8 @@ def reader():
   ask = None  # kept open for the once-a-second "L,1": no open and close each time
   while True:
     try:
-      fd = open_port(os.O_RDONLY)
+      port = find_port()
+      fd = open_port(port, os.O_RDONLY)
     except OSError:
       time.sleep(1.0)
       continue
@@ -322,7 +327,7 @@ def reader():
           except OSError:
             continue
           conn.setblocking(True)
-          ota(conn, fd)
+          ota(conn, port, fd)
           buf = b''
           continue
         if fd not in ready:
@@ -340,7 +345,7 @@ def reader():
           ask_t = t
           try:
             if ask is None:
-              ask = open_port(os.O_WRONLY | os.O_NONBLOCK)
+              ask = open_port(port, os.O_WRONLY | os.O_NONBLOCK)
             os.write(ask, b'L,1\n')
           except BlockingIOError:
             pass
@@ -412,6 +417,7 @@ def clean_video(onroad):
 
 def cleaner():
   os.nice(10)
+  time.sleep(60.0)  # at first the manager doesn't know yet whether the car is on
   while True:
     try:
       clean_video(onroad())
@@ -435,7 +441,7 @@ def sender():
   sm = messaging.SubMaster(['selfdriveState', 'selfdriveStateSP', 'carState', 'drivingModelData'])
   while True:
     try:
-      fd = open_port(os.O_WRONLY | os.O_NONBLOCK)  # the device may be new, before the reader has set it up
+      fd = open_port(find_port(), os.O_WRONLY | os.O_NONBLOCK)  # the device may be new, before the reader has set it up
     except OSError:
       time.sleep(1.0)
       continue

@@ -305,42 +305,32 @@ class SunnylinkLayout(Widget):
 
   def _sunnylink_toggle_callback(self, state: bool):
     sl_consent: bool = ui_state.params.get("CompletedSunnylinkConsentVersion") == sunnylink_consent_version
-    sl_enabled: bool = ui_state.params.get_bool("SunnylinkEnabled")
 
-    def on_confirm(result):
-      enabled = result == DialogResult.CONFIRM
-      ui_state.params.put_bool("SunnylinkEnabled", enabled)
-      self._sunnylink_toggle.action_item.set_state(enabled)
+    def on_consent_done():
+      enabled = ui_state.params.get_bool("SunnylinkEnabled")
       self._update_description(enabled)
+      gui_app.pop_widget()
 
-    def show_warning():
-      dialog = ConfirmDialog(
+    def on_warning(result: DialogResult):
+      if result != DialogResult.CONFIRM:
+        return
+      if sl_consent:
+        ui_state.params.put_bool("SunnylinkEnabled", True)
+        self._update_description(True)
+      else:
+        gui_app.push_widget(SunnylinkConsentPage(done_callback=on_consent_done))  # stores the choice
+
+    if state:
+      gui_app.push_widget(ConfirmDialog(
         tr("Sunnylink admins can potentially access your device state, settings, location, and github username. " +
            "This data can be linked to your online account if paired."),
         tr("Enable"),
         tr("Cancel"),
-        callback=on_confirm,
-      )
-      gui_app.push_widget(dialog)
-
-    if state and not sl_consent and not sl_enabled:
-      def on_consent_done():
-        enabled = ui_state.params.get_bool("SunnylinkEnabled")
-        gui_app.pop_widget()
-        if enabled:
-          ui_state.params.put_bool("SunnylinkEnabled", False)  # not before the warning is confirmed
-          show_warning()
-        else:
-          on_confirm(DialogResult.CANCEL)
-
-      sl_terms_dlg = SunnylinkConsentPage(done_callback=on_consent_done)
-      gui_app.push_widget(sl_terms_dlg)
+        callback=on_warning,
+      ))
     else:
-      if state:
-        show_warning()
-      else:
-        ui_state.params.put_bool("SunnylinkEnabled", False)
-        self._update_description(False)
+      ui_state.params.put_bool("SunnylinkEnabled", False)
+      self._update_description(False)
 
   def _update_description(self, state: bool):
     if state:

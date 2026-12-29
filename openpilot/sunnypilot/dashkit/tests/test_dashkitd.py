@@ -40,7 +40,7 @@ class TestDashKitInstalls(OpenpilotTestCase):
     feeder = threading.Thread(target=feed, args=(client,))
     feeder.start()
     t = time.monotonic()
-    dashkitd.ota(conn, -1)
+    dashkitd.ota(conn, '', -1)
     held = time.monotonic() - t
     feeder.join()
     with client.makefile('rb') as answers:
@@ -98,12 +98,12 @@ class TestDashKitPort(OpenpilotTestCase):
 
   def test_no_dashkit(self):
     with self.assertRaises(OSError):
-      dashkitd.open_port(os.O_RDONLY)
+      dashkitd.open_port(dashkitd.find_port(), os.O_RDONLY)
 
   def test_any_dashkit(self):
     master, slave = pty.openpty()
     (self.tmp / 'dashkit_1').symlink_to(os.ttyname(slave))
-    port = dashkitd.open_port(os.O_WRONLY | os.O_NONBLOCK)
+    port = dashkitd.open_port(dashkitd.find_port(), os.O_WRONLY | os.O_NONBLOCK)
     os.write(port, b'L,1\n')
     assert os.read(master, 100) == b'L,1\n'
     for fd in (master, slave, port):
@@ -113,7 +113,7 @@ class TestDashKitPort(OpenpilotTestCase):
     (self.tmp / 'dashkit_1').touch()  # termios.error, as when the DashKit drops off right after the open
     open_fds = len(os.listdir('/proc/self/fd')) if os.path.exists('/proc/self/fd') else None
     with self.assertRaises(OSError):
-      dashkitd.open_port(os.O_RDONLY)
+      dashkitd.open_port(dashkitd.find_port(), os.O_RDONLY)
     assert open_fds is None or len(os.listdir('/proc/self/fd')) == open_fds
 
 
@@ -195,6 +195,6 @@ class TestDashKitCleanup(OpenpilotTestCase):
     self.clean()
     self.marked.add(video[0].parent.name)
     for f in video:
-      os.utime(f, (self.now - 2 * 86400,) * 2)
+      os.utime(f, (self.now - 2 * 86400, self.now - 2 * 86400))
     self.clean()
     assert video[0].exists() and not video[1].exists()
