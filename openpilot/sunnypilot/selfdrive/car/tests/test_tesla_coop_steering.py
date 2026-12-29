@@ -148,3 +148,40 @@ class TestTeslaHandsOnPause(OpenpilotTestCase):
 
     assert not any(steering_active(0, False) for _ in range(RESUME_FRAMES - 1))
     assert steering_active(0, False)
+
+  def test_cruise_speeds_up_during_the_pause(self):
+    CP = CarInterface.get_non_essential_params(CAR.TESLA_MODEL_Y)
+    CP.openpilotLongitudinalControl = True
+    CP_SP = CarInterface.get_non_essential_params_sp(CP, CAR.TESLA_MODEL_Y)
+
+    class Car:
+      def __init__(self):
+        self.CS = CarState(CP, CP_SP)
+        self.controller = CarController(DBC[CP.carFingerprint], CP, CP_SP)
+
+      def accel(self, hands_on_level=0, lat_requested=True, accel=1.0, stock_lane_keep=False, **state):
+        """The acceleration sent, after enough frames for one to be sent."""
+        CC = structs.CarControl.new_message(latActive=lat_requested, longActive=True)
+        CC.actuators.accel = accel
+        self.CS.hands_on_level, self.CS.stock_lane_keep = hands_on_level, stock_lane_keep
+        self.CS.out = structs.CarState.new_message(vEgo=10., vEgoRaw=10., steeringPressed=hands_on_level > 0, **state)
+        for _ in range(4):
+          actuators, _ = self.controller.update(CC.as_reader(), structs.CarControlSP(), self.CS, 0)
+        return actuators.accel
+
+    car = Car()
+    assert car.accel() == 1.0
+    assert car.accel(hands_on_level=3) == 1.0 and not car.controller.lat_active
+    assert car.accel(hands_on_level=3, accel=-2.0) == -2.0
+    # let go, with the wheel still turning back: nobody steers once the pause is over
+    for _ in range(RESUME_FRAMES):
+      car.accel(steeringRateDeg=100.)
+    assert car.accel(steeringRateDeg=100.) == 0.0
+    assert car.accel() == 1.0 and car.controller.lat_active
+
+    # without steering for any other reason the car still only slows down
+    assert Car().accel(lat_requested=False) == 0.0
+    assert Car().accel(hands_on_level=3, lat_requested=False, steerFaultTemporary=True) == 0.0
+    assert Car().accel(steeringRateDeg=100.) == 0.0
+    assert Car().accel(hands_on_level=3, steeringDisengage=True) == 0.0
+    assert Car().accel(hands_on_level=3, stock_lane_keep=True) == 0.0
