@@ -126,6 +126,19 @@ class TestTeslaHandsOnPause(OpenpilotTestCase):
     assert not pause.update(False, 3, True)
     assert not pause.update(True, 2, True)
 
+  def test_pause_outlasts_an_inhibited_eps(self):
+    # the EPS inhibits itself during the pull, the request goes with it and comes back a frame later
+    pause = HandsOnPause()
+    assert pause.update(True, 3, True)
+    assert all(pause.update(False, 3, True, eps_inhibited=True) for _ in range(5 * RESUME_FRAMES))
+    assert pause.update(False, 2, True)
+    assert pause.update(True, 2, True)
+
+    # nobody holds the wheel and the EPS stays inhibited: a fault, not a pull
+    assert all(pause.update(False, 0, False, eps_inhibited=True) for _ in range(RESUME_FRAMES - 1))
+    assert not pause.update(False, 0, False, eps_inhibited=True)
+    assert not pause.update(False, 3, True, eps_inhibited=True)
+
   def test_car_controller_pauses_steering(self):
     CP = CarInterface.get_non_essential_params(CAR.TESLA_MODEL_Y)
     CP_SP = CarInterface.get_non_essential_params_sp(CP, CAR.TESLA_MODEL_Y)
@@ -148,3 +161,39 @@ class TestTeslaHandsOnPause(OpenpilotTestCase):
 
     assert not any(steering_active(0, False) for _ in range(RESUME_FRAMES - 1))
     assert steering_active(0, False)
+
+  def test_cruise_speeds_up_during_the_pause(self):
+    CP = CarInterface.get_non_essential_params(CAR.TESLA_MODEL_Y)
+    CP.openpilotLongitudinalControl = True
+    CP_SP = CarInterface.get_non_essential_params_sp(CP, CAR.TESLA_MODEL_Y)
+
+    class Car:
+      def __init__(self):
+        self.CS = CarState(CP, CP_SP)
+        self.controller = CarController(DBC[CP.carFingerprint], CP, CP_SP)
+
+      def accel(self, hands_on_level=0, lat_requested=True, accel=1.0, stock_lane_keep=False, **state):
+        """The acceleration sent, after enough frames for one to be sent."""
+        CC = structs.CarControl.new_message(latActive=lat_requested, longActive=True)
+        CC.actuators.accel = accel
+        self.CS.hands_on_level, self.CS.stock_lane_keep = hands_on_level, stock_lane_keep
+        self.CS.out = structs.CarState.new_message(vEgo=10., vEgoRaw=10., steeringPressed=hands_on_level > 0, **state)
+        return [self.controller.update(CC.as_reader(), structs.CarControlSP(), self.CS, 0)[0].accel for _ in range(4)][-1]
+
+    # openpilot steers, a firm pull, the EPS inhibited by it, letting go with the wheel still turning back, steering again
+    car = Car()
+    assert car.accel() == 1.0
+    assert car.accel(hands_on_level=3) == 1.0 and not car.controller.lat_active
+    assert car.accel(hands_on_level=3, accel=-2.0) == -2.0
+    assert car.accel(hands_on_level=3, lat_requested=False, steerFaultTemporary=True) == 1.0
+    for _ in range(RESUME_FRAMES):
+      assert car.accel(steeringRateDeg=100.) == 1.0
+    assert not car.controller.lat_active
+    assert car.accel() == 1.0 and car.controller.lat_active
+
+    # without steering for any other reason it still only slows down
+    assert Car().accel(lat_requested=False) == 0.0
+    assert Car().accel(hands_on_level=3, lat_requested=False, steerFaultTemporary=True) == 0.0
+    assert Car().accel(steeringRateDeg=100.) == 0.0
+    assert Car().accel(hands_on_level=3, steeringDisengage=True) == 0.0
+    assert Car().accel(hands_on_level=3, stock_lane_keep=True) == 0.0
