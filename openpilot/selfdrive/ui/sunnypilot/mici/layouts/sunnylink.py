@@ -124,17 +124,20 @@ class SunnylinkLayoutMici(NavScroller):
     sl_consent: bool = ui_state.params.get("CompletedSunnylinkConsentVersion") == sunnylink_consent_version
     sl_enabled: bool = ui_state.params.get("SunnylinkEnabled")
 
-    def on_confirm():
-      ui_state.params.put_bool("SunnylinkEnabled", True)
-      self._sunnylink_toggle.set_checked(True)
+    def set_enabled(enabled: bool):
+      ui_state.params.put_bool("SunnylinkEnabled", enabled)
+      self._sunnylink_toggle.set_checked(enabled)
       ui_state.update_params()
 
     def show_warning():
+      self._sunnylink_toggle.set_checked(False)  # only the slider enables it
       warning_msg = (
         tr("Admins can potentially access device location, state, and settings and link to online account if paired.")
       )
+      icon = gui_app.texture("icons_mici/setup/driver_monitoring/dm_check.png", 64, 64)
+      confirm_dlg = BigConfirmationDialog(tr("slide to enable\nsunnylink"), icon, lambda: set_enabled(True))
       dlg = BigDialog(tr("Warning"), warning_msg)
-      dlg.set_back_callback(on_confirm)
+      dlg.set_back_callback(lambda: gui_app.push_widget(confirm_dlg))
       gui_app.push_widget(dlg)
 
     if state and not sl_consent and not sl_enabled:
@@ -146,9 +149,7 @@ class SunnylinkLayoutMici(NavScroller):
 
       def sl_terms_declined():
         ui_state.params.put("CompletedSunnylinkConsentVersion", sunnylink_consent_declined)
-        ui_state.params.put_bool("SunnylinkEnabled", False)
-        self._sunnylink_toggle.set_checked(False)
-        ui_state.update_params()
+        set_enabled(False)
         gui_app.pop_widget()
 
       sl_terms_dlg = SunnylinkConsentPage(on_accept=sl_terms_accepted, on_decline=sl_terms_declined)
@@ -157,8 +158,7 @@ class SunnylinkLayoutMici(NavScroller):
       if state:
         show_warning()
       else:
-        ui_state.params.put_bool("SunnylinkEnabled", False)
-        ui_state.update_params()
+        set_enabled(False)
 
   @staticmethod
   def _sunnylink_uploader_callback(state: bool):

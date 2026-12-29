@@ -158,6 +158,17 @@ jobs:
         RAYLIB_BACKEND: headless
       run: tools/op.sh test
 
+  opendbc_safety:
+    name: opendbc safety
+    # opendbc's own CI doesn't run on the fork: every brand's safety tests and the coverage gate, on the pinned commit
+    if: github.repository != 'sunnypilot/sunnypilot'
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v7
+    - run: git submodule update --init --depth 1 opendbc_repo
+    - name: Run safety tests
+      run: opendbc_repo/opendbc/safety/tests/test.sh
+
   process_replay:
     name: process replay
     runs-on: ${{
@@ -185,7 +196,7 @@ jobs:
       run: scons
     - name: Run replay
       timeout-minutes: ${{ contains(runner.name, 'nsc') && 2 || 20 }}
-      continue-on-error: ${{ github.ref == 'refs/heads/master' || env.PUBLISH_FORK_REFS == 'true' }}
+      continue-on-error: ${{ github.ref == 'refs/heads/master' || inputs.publish_refs == true }}
       run: openpilot/selfdrive/test/process_replay/test_processes.py -j$(nproc)
     - name: Print diff
       id: print-diff
@@ -235,7 +246,7 @@ jobs:
         command: cd ${{ github.workspace }}/ci-artifacts && git push origin process-replay --force
     - name: Upload fork refs
       id: refs
-      # diff.txt is written only once every process has run, so partial refs are never published
+      # a push whose replay errored stops above; diff.txt is written only once every process has run, so partial refs are never published
       if: env.PUBLISH_FORK_REFS == 'true' && hashFiles('openpilot/selfdrive/test/process_replay/diff.txt') != ''
       uses: actions/upload-artifact@v7
       with:

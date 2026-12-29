@@ -153,8 +153,8 @@ class SunnylinkLayout(Widget):
     self._sunnylink_toggle = toggle_item_sp(
       title=tr("Enable sunnylink"),
       description=tr("This is the master switch, it will allow you to cutoff any sunnylink requests should you want to do that."),
-      param="SunnylinkEnabled",
-      callback=self._sunnylink_toggle_callback
+      initial_state=ui_state.params.get_bool("SunnylinkEnabled"),
+      callback=self._sunnylink_toggle_callback  # stores the setting itself: enabling has to be confirmed first
     )
 
     self._sunnylink_description = SunnylinkDescriptionItem()
@@ -326,10 +326,12 @@ class SunnylinkLayout(Widget):
     if state and not sl_consent and not sl_enabled:
       def on_consent_done():
         enabled = ui_state.params.get_bool("SunnylinkEnabled")
-        self._update_description(enabled)
         gui_app.pop_widget()
         if enabled:
+          ui_state.params.put_bool("SunnylinkEnabled", False)  # not before the warning is confirmed
           show_warning()
+        else:
+          on_confirm(DialogResult.CANCEL)
 
       sl_terms_dlg = SunnylinkConsentPage(done_callback=on_consent_done)
       gui_app.push_widget(sl_terms_dlg)
