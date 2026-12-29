@@ -165,14 +165,18 @@ class TestTeslaHandsOnPause(OpenpilotTestCase):
         CC.actuators.accel = accel
         self.CS.hands_on_level, self.CS.stock_lane_keep = hands_on_level, stock_lane_keep
         self.CS.out = structs.CarState.new_message(vEgo=10., vEgoRaw=10., steeringPressed=hands_on_level > 0, **state)
-        return [self.controller.update(CC.as_reader(), structs.CarControlSP(), self.CS, 0)[0].accel for _ in range(4)][-1]
+        for _ in range(4):
+          actuators, _ = self.controller.update(CC.as_reader(), structs.CarControlSP(), self.CS, 0)
+        return actuators.accel
 
     car = Car()
     assert car.accel() == 1.0
     assert car.accel(hands_on_level=3) == 1.0 and not car.controller.lat_active
     assert car.accel(hands_on_level=3, accel=-2.0) == -2.0
     # let go, with the wheel still turning back: nobody steers once the pause is over
-    assert [car.accel(steeringRateDeg=100.) for _ in range(RESUME_FRAMES)][-1] == 0.0
+    for _ in range(RESUME_FRAMES):
+      car.accel(steeringRateDeg=100.)
+    assert car.accel(steeringRateDeg=100.) == 0.0
     assert car.accel() == 1.0 and car.controller.lat_active
 
     # without steering for any other reason the car still only slows down
