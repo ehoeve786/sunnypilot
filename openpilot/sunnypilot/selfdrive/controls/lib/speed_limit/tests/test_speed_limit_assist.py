@@ -263,6 +263,27 @@ class TestSpeedLimitAssist(OpenpilotTestCase):
     self.sla.update(True, False, SPEED_LIMITS['city'], 0, different_cruise, SPEED_LIMITS['city'], SPEED_LIMITS['city'], True, 0, self.events_sp)
     assert self.sla.state == SpeedLimitAssistState.inactive
 
+  def test_dialing_toward_the_asked_set_speed_keeps_it_active(self):
+    # limit 90 -> 100 km/h with the set speed at 90: the driver dials it up as asked
+    self.params.put_bool("IsMetric", True, block=True)
+    self.sla.is_metric = True
+    self.speed_conv = CV.MS_TO_KPH
+    limit, start = 100 * CV.KPH_TO_MS, 90 * CV.KPH_TO_MS
+    self.initialize_active_state(start)
+
+    def set_speed(kph):
+      self.sla.update(True, False, start, 0, kph * CV.KPH_TO_MS, limit, limit, True, 0, self.events_sp)
+      return self.sla.state
+
+    self.sla.speed_limit_prev = start
+    for kph in (90, 91, 95, 100, 100):
+      assert set_speed(kph) in ACTIVE_STATES, kph
+    assert set_speed(105) == SpeedLimitAssistState.inactive  # away from it is the driver's own choice
+
+    self.initialize_active_state(start)
+    self.sla.is_active = True
+    assert set_speed(105) == SpeedLimitAssistState.inactive  # and so is going past it
+
   # TODO-SP: test lower CST cases
   def test_rapid_speed_limit_changes(self):
     self.initialize_active_state(self.pcm_long_max_set_speed)

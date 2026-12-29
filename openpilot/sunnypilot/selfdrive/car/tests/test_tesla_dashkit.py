@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 from opendbc.car import structs
 from opendbc.sunnypilot.car.tesla.carstate_ext import CarStateExt, DashKitFrames, DAS_CAR_LOG, DAS_LANES
+from openpilot.common.test import OpenpilotTestCase
 
 S = 10 ** 9
 
@@ -14,7 +15,7 @@ def car_log_lead(left_m=0.0, right_m=0.0):
 NO_CAR = car_log_lead()
 
 
-class TestTeslaDashKit:
+class TestTeslaDashKit(OpenpilotTestCase):
   def setup_method(self):
     DashKitFrames.frames.clear()
     self.ext = CarStateExt(structs.CarParams(), structs.CarParamsSP())
@@ -73,4 +74,5 @@ class TestTeslaDashKit:
     DashKitFrames.parse(b'F,239,0300\n', 5)
     DashKitFrames.parse(b'F,5d9,%s\n' % (b'04' * 9), 5)
     DashKitFrames.parse(b'F,247,01\n', 5)
+    DashKitFrames.parse(b'F,123,01\n', 5)  # an id nothing reads
     assert list(DashKitFrames.frames) == [0x247]

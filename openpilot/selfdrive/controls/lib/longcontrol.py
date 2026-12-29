@@ -63,7 +63,6 @@ class LongControl:
                              rate=1 / DT_CTRL)
     self.last_output_accel = 0.0
     self.soft_stop = SoftStop() if CP.brand == "tesla" else None
-    self.starting_state = CP.brand == "tesla"
 
   def reset(self):
     self.pid.reset()
@@ -81,8 +80,8 @@ class LongControl:
       hold = should_stop and SoftStop.holding(CS.vEgo, CS.standstill)
     self.long_control_state = long_control_state_trans(self.CP_SP, active, self.long_control_state,
                                                        hold, CS.brakePressed,
-                                                       CS.cruiseState.standstill, self.starting_state,
-                                                       CS.vEgo > V_EGO_STARTING or stop)  # soft stop runs in pid
+                                                       CS.cruiseState.standstill, starting_state=self.soft_stop is not None,
+                                                       started=CS.vEgo > V_EGO_STARTING or stop)  # soft stop runs in pid
     soft = stop and self.long_control_state == LongCtrlState.pid and not freeze_integrator
     if self.soft_stop is not None and not soft:
       self.soft_stop.reset()
@@ -92,7 +91,9 @@ class LongControl:
 
     elif self.long_control_state == LongCtrlState.stopping:
       output_accel = self.last_output_accel
-      if output_accel > self.CP.stopAccel:
+      if freeze_integrator:  # the driver is on the gas: no braking builds up for when they lift off
+        output_accel = min(a_target, 0.0)
+      elif output_accel > self.CP.stopAccel:
         output_accel = min(output_accel, 0.0)
         # TODO: can we just go straight to stopAccel?
         output_accel -= 1.0 * DT_CTRL  # m/s^2/s while trying to stop

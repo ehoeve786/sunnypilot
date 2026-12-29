@@ -1,4 +1,5 @@
 import openpilot.cereal.messaging as messaging
+from openpilot.common.test import OpenpilotTestCase
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_tuning import E2ETuning, CRUISE_ACCEL_MAX
 
@@ -22,7 +23,7 @@ def run(sm, v_ego, a_model, a_mpc, a_cruise, v_cruise, distance_control=True, fr
   return a
 
 
-class TestE2ETuning:
+class TestE2ETuning(OpenpilotTestCase):
   def test_converges_to_set_speed(self):
     assert abs(run(make_sm(20.0), 20.0, 0.0, 2.0, 2.0, 30.0, distance_control=False) - CRUISE_ACCEL_MAX) < 1e-9
 
@@ -57,9 +58,17 @@ class TestE2ETuning:
   def test_capped_by_lead_plan(self):
     assert abs(run(make_sm(10.0, lead_d=80.0, lead_v=10.0), 10.0, 0.0, 0.1, 1.0, 10.0) - 0.1) < 1e-9
 
-  def test_boost_drops_when_model_brakes(self):
+  def test_reset(self):
     t = E2ETuning(distance_control=False)
     for _ in range(40):
       t.update(make_sm(20.0), 20.0, 0.0, 2.0, 2.0, 30.0)
-    assert t.update(make_sm(20.0), 20.0, -1.0, 2.0, 2.0, 30.0) == -1.0  # at once
-    assert t.update(make_sm(20.0), 20.0, -0.4, 2.0, 2.0, 30.0) == -0.4
+    t.reset()
+    assert t.update(make_sm(20.0), 20.0, 0.0, 2.0, 2.0, 30.0) < 0.1
+
+  def test_boost_drops_when_model_brakes(self):
+    for a_model in (-0.4, -1.0):
+      t = E2ETuning(distance_control=False)
+      for _ in range(40):
+        t.update(make_sm(20.0), 20.0, 0.0, 2.0, 2.0, 30.0)
+      assert t.boost > 0.5
+      assert t.update(make_sm(20.0), 20.0, a_model, 2.0, 2.0, 30.0) == a_model  # at once

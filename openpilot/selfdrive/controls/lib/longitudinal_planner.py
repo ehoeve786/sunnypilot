@@ -83,6 +83,11 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       self.a_cruise = self.output_a_target
       self.accel_boost.reset()
       self.curve_speed.reset()
+      if self.e2e_tuning is not None:
+        self.e2e_tuning.reset()
+    elif self.CP.openpilotLongitudinalControl and sm['carControl'].cruiseControl.override:
+      # Tesla keeps planning while the driver presses gas: from the real speed, but not from the driver's acceleration
+      self.v_desired_filter.x = v_ego
 
     # Prevent divergence, smooth in current v_ego
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.update(v_ego))

@@ -111,7 +111,13 @@ class SpeedLimitAssist:
 
   @property
   def v_cruise_cluster_changed(self) -> bool:
-    return bool(self.v_cruise_cluster_conv != self.prev_v_cruise_cluster_conv)
+    if self.v_cruise_cluster_conv == self.prev_v_cruise_cluster_conv:
+      return False
+    if self.pcm_op_long and self.is_active:
+      # turning toward the asked set speed is doing as asked, not overriding
+      low, high = sorted((self.prev_v_cruise_cluster_conv, self.target_set_speed_conv))
+      return not low <= self.v_cruise_cluster_conv <= high
+    return True
 
   @property
   def target_set_speed_confirmed(self) -> bool:

@@ -63,7 +63,7 @@ class TestLongControlStateTransition(OpenpilotTestCase):
       assert next_state == expected
 
 
-class TestLaunch:
+class TestLaunch(OpenpilotTestCase):
   def test_start_accel_until_starting_speed(self):
     CP = car.CarParams.new_message(brand='tesla')
     CP.longitudinalTuning.kiBP, CP.longitudinalTuning.kiV = [0.0], [0.0]
@@ -76,6 +76,17 @@ class TestLaunch:
     CS.vEgo, CS.standstill = 1.2, False
     assert LoC.update(True, CS, 0.3, False, (-3.5, 2.0), lead=lead, plan=plan) == 0.3
     assert LoC.long_control_state == LongCtrlState.pid
+
+  def test_no_stopping_brake_builds_up_on_gas(self):
+    CP = car.CarParams.new_message(brand='tesla', stopAccel=-2.0)
+    CP.longitudinalTuning.kiBP, CP.longitudinalTuning.kiV = [0.0], [0.0]
+    LoC = LongControl(CP, custom.CarParamsSP.new_message())
+    lead, plan = lead_and_plan()
+    CS = car.CarState.new_message(gasPressed=True)
+    for i in range(300):
+      CS.vEgo = 0.02 * i
+      assert LoC.update(True, CS, -0.5, True, (-3.5, 2.0), freeze_integrator=True, lead=lead, plan=plan) >= -0.5
+    assert LoC.update(True, CS, -0.5, True, (-3.5, 2.0), lead=lead, plan=plan) > -0.6
 
   def test_soft_stop_takes_over_while_starting(self):
     CP = car.CarParams.new_message(brand='tesla')

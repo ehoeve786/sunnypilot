@@ -3,7 +3,13 @@ from opendbc.car import rate_limit
 from opendbc.car.interfaces import ACCEL_MAX
 from openpilot.cereal import log
 from openpilot.common.realtime import DT_MDL
+from openpilot.selfdrive.controls.lib.longcontrol import START_ACCEL_MIN, V_EGO_STARTING
 
+REGEN_DECEL = 1.8  # m/s^2, the most regen gives
+REGEN_DECEL_MIN = 1.0  # m/s^2, regen weaker than this is not worth waiting for
+REGEN_SOFTEN = 0.2  # m/s^2
+SLIP_MAX_ACCEL = 0.5  # m/s^2
+SLIP_START_ACCEL = START_ACCEL_MIN - 0.05  # m/s^2, too little for the pull-away push
 LAUNCH_MAX_ACCEL = 1.8  # m/s^2, a green release from a light stop
 STOP_LOOKAHEAD = 150.0  # m, DAS_road controls nearer than this are acted on
 RED, GREEN, YELLOW = 1, 2, 3  # DAS_trafficLightColor
@@ -17,6 +23,8 @@ EASE_JERK = 2.5  # m/s^3, how fast light braking builds once it is behind
 ASK_DELAY = 0.4  # s, from the ask to the car braking
 STOP_SHORT = 4.0  # m, a light or sign stop ends this far before the line
 GO_DIST = 10.0  # m, the accelerator this close to a stop sign's line is the driver going
+AT_LINE_DIST = 6.0  # m, a car stopped nearer than this is at the line
+MOVE_UP_DECEL = 0.5  # m/s^2
 PASS_SPEED = 5.0  # m/s, over the line faster than this the stop is given up
 NEW_LINE_JUMP = 10.0  # m
 # kg, curb mass plus 136 kg cargo; opendbc dropped CarParams.mass (opendbc #3858)
@@ -43,26 +51,21 @@ class TeslaRoad:
     self.mass = TESLA_MASS.get(CP.carFingerprint, TESLA_MASS["TESLA_MODEL_Y"])
     self.light_stop = self.light_brake = self.sign_coast = self.sign_done = False
     self.light_ignore = self.light_had_yellow = self.lead_short = self.slow_ok = self.wet = False
-    self.light_passed = False
+    self.light_passed = self.move_up = False
     self.dist_last = 0.0
     self.light_green = self.light_yellow = self.light_seen = self.green_launch = self.slip_t = self.light_a = 0.0
     self.since_green = self.since_red = 9.0
 
   def update_e2e(self, sm, v_ego, a_e2e, stop_e2e, a_prev):
-    """Adjust the model's accel ask: regen, gap closing, lights, stop and yield signs. Returns (accel, should_stop)."""
+    """Adjust the model's accel ask: regen, lights, stop and yield signs. Returns (accel, should_stop)."""
     cs, sp, lead = sm['carState'], sm['carStateSP'], sm['radarState'].leadOne
     self.wet = sp.wetRoad or 0 < sp.wiperSpeed < 15
 
-    # soften model braking past what regen gives (1.8 m/s^2, or BMS max regen / (m*v)) by up to 0.5 m/s^2; the full ask at 1.0 past
-    a_regen = -min(1.8, sp.regenPowerKw * 1e3 / (self.mass * max(v_ego, 1.0))) if sp.regenPowerKw > 0 else -1.8
-    excess = a_regen - a_e2e
-    if excess > 0:
-      a_e2e = a_regen - min(max(2 * excess - 1.0, 0.0), excess)
-
-    # gentle catch-up to a lead well past the follow distance (1.45 s + 4 m) that isn't slowing or pulling in
-    gap = lead.dRel - (1.45 * v_ego + 4.0)
-    if lead.present and v_ego > 5.0 and gap > 10.0 and lead.vRel > -0.5 and lead.aLeadK > -0.5 and a_e2e > -0.3:
-      a_e2e = max(a_e2e, min(0.025 * gap, 1.0))
+    # leave model braking just past what regen gives (BMS max regen / (m*v)) to regen: the full ask from 2 * REGEN_SOFTEN past
+    a_regen = min(sp.regenPowerKw * 1e3 / (self.mass * max(v_ego, 1.0)), REGEN_DECEL)
+    excess = -a_e2e - a_regen
+    if a_regen > REGEN_DECEL_MIN and excess > 0:
+      a_e2e += min(excess, max(2 * REGEN_SOFTEN - excess, 0.0))
 
     # traffic lights and stop signs: stop at the line on red/yellow, at a stop sign, or before an intersection blocked by a stopped lead
     dist = sp.stopLineDist
@@ -117,7 +120,12 @@ class TeslaRoad:
     in_reach = v_ego * ASK_DELAY + v_ego ** 2 / (2 * (STOP_DECEL_LATE if late else STOP_DECEL)) < dist
     self.light_stop = target and (self.light_stop or ((v_ego < 0.5 or (dist > 5.0 and in_reach)) and
                                                       (self.light_seen >= 0.2 or not red_or_yellow)))
-    self.light_brake = self.light_stop and (self.light_brake or a_light < a_firm)
+    # stopped in a queue well short of the line: let the car move up, at speeds that leave an easy stop
+    queued = v_ego < 0.3 and dist > AT_LINE_DIST and lead.present and lead.dRel < dist
+    self.move_up = self.light_stop and (self.move_up or queued)
+    self.light_brake = self.light_stop and not self.move_up and (self.light_brake or a_light < a_firm)
+    if self.move_up:
+      a_e2e = min(a_e2e, (2 * MOVE_UP_DECEL * max(s_line, 0.0)) ** 0.5 - v_ego)
     # stop signs: coast lightly while < 0.6 m/s^2 would do, then brake firm again
     self.sign_coast = self.light_brake and sp.stopSign and not red_or_yellow and v_ego > 2.0 and \
                       (a_light > -0.6 or (self.sign_coast and a_light > a_firm))
@@ -167,7 +175,8 @@ class TeslaRoad:
   def cap(self, sm, v_ego, a_target):
     """Cap the chosen accel: wheelspin, wet road, mid-curve, and the model path's curvature ahead."""
     self.slip_t = 2.0 if sm['carStateSP'].rearSlip > max(0.4, 0.05 * v_ego) else max(self.slip_t - DT_MDL, 0.0)
-    a_target = min(a_target, 0.5 if self.slip_t > 0.0 else 1.2 if self.wet else ACCEL_MAX)
+    a_slip = SLIP_MAX_ACCEL if v_ego > V_EGO_STARTING else SLIP_START_ACCEL
+    a_target = min(a_target, a_slip if self.slip_t > 0.0 else 1.2 if self.wet else ACCEL_MAX)
 
     # hold speed mid-curve: no accel cap at <= 1.0 m/s^2 lateral, 0.2 at >= 2.5
     a_y = v_ego ** 2 * abs(sm['controlsState'].curvature)
@@ -185,4 +194,4 @@ class TeslaRoad:
 
   @staticmethod
   def at_line(v_ego, dist):
-    return v_ego < 0.5 and dist < 6.0
+    return v_ego < 0.5 and dist < AT_LINE_DIST

@@ -2,10 +2,10 @@ import math
 
 from openpilot.cereal import log
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
+from openpilot.sunnypilot.selfdrive.controls.lib.wheel_hold import WheelHold
 
 # TODO This is speed dependent
 STEER_ANGLE_SATURATION_THRESHOLD = 2.5  # Degrees
-HOLD_SPEED = 1.5  # m/s, Tesla only: below this the wheel angle is held
 
 
 class LatControlAngle(LatControl):
@@ -13,28 +13,22 @@ class LatControlAngle(LatControl):
     super().__init__(CP, CP_SP, CI, dt)
     self.sat_check_min_speed = 5.
     self.use_steer_limited_by_safety = CP.brand in ("tesla", "hyundai")
-    self.hold_at_low_speed = CP.brand == "tesla"
-    self.hold = None  # angle held below HOLD_SPEED
+    self.wheel_hold = WheelHold(CP_SP, dt) if CP.brand == "tesla" else None
 
   def update(self, active, CS, VM, params, steer_limited_by_safety, desired_curvature, calibrated_pose, curvature_limited, lat_delay):
     angle_log = log.ControlsState.LateralAngleState.new_message()
 
     if not active:
       angle_log.active = False
-      self.hold = None
+      if self.wheel_hold is not None:
+        self.wheel_hold.reset()
       angle_steers_des = float(CS.steeringAngleDeg)
     else:
       angle_log.active = True
       angle_steers_des = math.degrees(VM.get_steer_from_curvature(-desired_curvature, CS.vEgo, params.roll))
       angle_steers_des += params.angleOffsetDeg
-      # Tesla: hold the wheel where it is when nearly stopped, unless the driver steers or signals while moving
-      signaling = (CS.leftBlinker or CS.rightBlinker) and not CS.standstill
-      if self.hold_at_low_speed and CS.vEgo < HOLD_SPEED and not (signaling or CS.steeringPressed):
-        if self.hold is None:
-          self.hold = float(CS.steeringAngleDeg)
-        angle_steers_des = self.hold
-      else:
-        self.hold = None
+      if self.wheel_hold is not None:
+        angle_steers_des = self.wheel_hold.update(CS, angle_steers_des)
 
     if self.use_steer_limited_by_safety:
       # these cars' carcontrollers calculate max lateral accel and jerk, so we can rely on carOutput for saturation

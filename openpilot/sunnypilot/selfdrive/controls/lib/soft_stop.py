@@ -26,10 +26,10 @@ class SoftStop:
     self.creep_t = 0.0
 
   def wants(self, should_stop, plan, lead, v_ego):
+    if v_ego > (MAX_SPEED + 0.5 if self.engaged else MAX_SPEED):
+      return False
     # the MPC slowing to a stop behind a lead; not while it asks to move up
-    plan_stops = plan.aTarget < 0.0 and len(plan.speeds) > 0 and plan.speeds[-1] < PLAN_STOP_SPEED
-    v_max = MAX_SPEED + 0.5 if self.engaged else MAX_SPEED
-    return v_ego <= v_max and (should_stop or (plan_stops and lead.present))
+    return should_stop or (lead.present and plan.aTarget < 0.0 and len(plan.speeds) > 0 and plan.speeds[-1] < PLAN_STOP_SPEED)
 
   @staticmethod
   def holding(v_ego, standstill):
