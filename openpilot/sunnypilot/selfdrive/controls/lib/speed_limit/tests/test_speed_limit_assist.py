@@ -265,7 +265,7 @@ class TestSpeedLimitAssist(OpenpilotTestCase):
 
   def test_dialing_toward_the_asked_set_speed_keeps_it_active(self):
     # limit 90 -> 100 km/h with the set speed at 90: the driver dials it up as asked
-    self.params.put_bool("IsMetric", True)
+    self.params.put_bool("IsMetric", True, block=True)
     self.sla.is_metric = True
     self.speed_conv = CV.MS_TO_KPH
     limit, start = 100 * CV.KPH_TO_MS, 90 * CV.KPH_TO_MS
