@@ -153,8 +153,8 @@ class SunnylinkLayout(Widget):
     self._sunnylink_toggle = toggle_item_sp(
       title=tr("Enable sunnylink"),
       description=tr("This is the master switch, it will allow you to cutoff any sunnylink requests should you want to do that."),
-      param="SunnylinkEnabled",
-      callback=self._sunnylink_toggle_callback
+      initial_state=ui_state.params.get_bool("SunnylinkEnabled"),
+      callback=self._sunnylink_toggle_callback  # stores the setting itself: enabling has to be confirmed first
     )
 
     self._sunnylink_description = SunnylinkDescriptionItem()
@@ -305,40 +305,34 @@ class SunnylinkLayout(Widget):
 
   def _sunnylink_toggle_callback(self, state: bool):
     sl_consent: bool = ui_state.params.get("CompletedSunnylinkConsentVersion") == sunnylink_consent_version
-    sl_enabled: bool = ui_state.params.get_bool("SunnylinkEnabled")
 
-    def on_confirm(result):
-      enabled = result == DialogResult.CONFIRM
+    def set_enabled(enabled: bool):
       ui_state.params.put_bool("SunnylinkEnabled", enabled)
-      self._sunnylink_toggle.action_item.set_state(enabled)
       self._update_description(enabled)
 
-    def show_warning():
-      dialog = ConfirmDialog(
+    def on_consent_done():
+      enabled = ui_state.params.get_bool("SunnylinkEnabled")
+      self._update_description(enabled)
+      gui_app.pop_widget()
+
+    def on_warning(result: DialogResult):
+      if result != DialogResult.CONFIRM:
+        return
+      if sl_consent:
+        set_enabled(True)
+      else:
+        gui_app.push_widget(SunnylinkConsentPage(done_callback=on_consent_done))  # stores the choice
+
+    if state:
+      gui_app.push_widget(ConfirmDialog(
         tr("Sunnylink admins can potentially access your device state, settings, location, and github username. " +
            "This data can be linked to your online account if paired."),
         tr("Enable"),
         tr("Cancel"),
-        callback=on_confirm,
-      )
-      gui_app.push_widget(dialog)
-
-    if state and not sl_consent and not sl_enabled:
-      def on_consent_done():
-        enabled = ui_state.params.get_bool("SunnylinkEnabled")
-        self._update_description(enabled)
-        gui_app.pop_widget()
-        if enabled:
-          show_warning()
-
-      sl_terms_dlg = SunnylinkConsentPage(done_callback=on_consent_done)
-      gui_app.push_widget(sl_terms_dlg)
+        callback=on_warning,
+      ))
     else:
-      if state:
-        show_warning()
-      else:
-        ui_state.params.put_bool("SunnylinkEnabled", False)
-        self._update_description(False)
+      set_enabled(False)
 
   def _update_description(self, state: bool):
     if state:

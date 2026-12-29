@@ -21,7 +21,13 @@ class TeslaSettings(BrandSettings):
       param="TeslaMadsScreenButton",
       inline=False,
     )
-    self.items = [self.coop_steering_toggle, self.mads_screen_button]
+    self.distance_control_toggle = toggle_item_sp(
+      tr("Close Large Gaps"),
+      tr("Speeds up a little more when the car hangs far back from the car ahead. Can be changed while the vehicle is off."),
+      enabled=ui_state.is_offroad,
+      param="E2EDistanceControl",
+    )
+    self.items = [self.coop_steering_toggle, self.mads_screen_button, self.distance_control_toggle]
 
   def update_settings(self):
     coop_steering_desc = (
@@ -43,8 +49,7 @@ class TeslaSettings(BrandSettings):
     mads_screen_button_desc = (
       f"{tr('Use a multi-finger press on the infotainment screen to toggle MADS.')} " +
       f"{tr('This allows the use of full MADS functionality when enabled.')}<br><br>" +
-      f"{tr('Selecting a higher finger count may reduce accidental activations.')}<br><br>" +
-      f"<b>{tr('Note: Setting this to Off will reset your MADS settings to default.')}</b>"
+      f"{tr('Selecting a higher finger count may reduce accidental activations.')}"
     )
     if not ui_state.is_offroad():
       mads_screen_button_disabled_msg = tr("Enable \"Always Offroad\" in Device panel, or turn vehicle off to change.")

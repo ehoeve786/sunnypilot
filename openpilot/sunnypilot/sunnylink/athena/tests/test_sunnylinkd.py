@@ -21,9 +21,8 @@ class TestSunnylinkdMethods(OpenpilotTestCase):
     p.start()
     self.addCleanup(p.stop)
 
-    # Mock params with IsEngaged=False by default
     self.mock_params = mock.MagicMock()
-    self.mock_params.get_bool.return_value = False
+    self.mock_params.get_bool.side_effect = lambda key: key == "IsOffroad"
     p = mock.patch.object(sunnylinkd, 'params', self.mock_params)
     p.start()
     self.addCleanup(p.stop)
@@ -65,44 +64,12 @@ class TestSunnylinkdMethods(OpenpilotTestCase):
     assert self.saved_params[0][0] == "SpeedLimitOffset"
     assert self.saved_params[0][1] == "10"
 
-  def test_saveParams_all_blocked_when_engaged(self):
-    """All params are blocked while engaged"""
-    self.mock_params.get_bool.side_effect = lambda key: key == "IsEngaged"
-
-    sunnylinkd.saveParams({
-      "Mads": "1",
-      "AlphaLongitudinalEnabled": "1",
-    })
-
+  def test_saveParams_refused_onroad(self):
+    # steering-only or not engaged at all, too: only parked, and the caller is told
+    self.mock_params.get_bool.side_effect = lambda key: False
+    with self.assertRaisesRegex(Exception, "offroad"):
+      sunnylinkd.saveParams({"OffroadMode": "1", "Mads": "1"})
     assert len(self.saved_params) == 0
-
-  def test_saveParams_safety_critical_blocked_when_engaged(self):
-    """Safety-critical params are blocked while engaged"""
-    self.mock_params.get_bool.side_effect = lambda key: key == "IsEngaged"
-
-    sunnylinkd.saveParams({
-      "DoReboot": "1",
-      "DoShutdown": "1",
-      "DoUninstall": "1",
-      "ForcePowerDown": "1",
-      "OffroadMode": "1",
-    })
-
-    assert len(self.saved_params) == 0
-
-  def test_saveParams_allowed_when_not_engaged(self):
-    """Safety-critical params are allowed when not engaged"""
-    sunnylinkd.saveParams({
-      "DoReboot": "1",
-      "DoShutdown": "1",
-      "DoUninstall": "1",
-      "ForcePowerDown": "1",
-      "OffroadMode": "1",
-      "Mads": "1",
-      "AlphaLongitudinalEnabled": "1",
-    })
-
-    assert len(self.saved_params) == 7
 
   def test_toggleLogUpload_survives_session_process(self):
     sunnylinkd.DISALLOW_LOG_UPLOAD.clear()

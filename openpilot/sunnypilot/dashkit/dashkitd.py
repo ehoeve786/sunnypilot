@@ -5,7 +5,8 @@
 #  - from the DashKit: its chassis bus as candump lines to TCP 62401 clients (CanPilot shows it as can3), and the chassis
 #    frames card uses (DAS_lanes, DAS_carLog, ...) as "F,<id>,<hex>" lines into the FIFO FRAMES
 #  - DashKit firmware installs from CANLens on TCP 62402, token-checked and only while offroad, see ota()
-#  - every 10 min: delete road-camera video (keeping rlogs/qlogs) to hold LOW_FREE of the log drive free
+#  - every 10 min: delete camera video (keeping rlogs/qlogs and bookmarks) that is over a day old while parked, and the
+#    oldest of the rest, driving too, until LOW_FREE of the log drive is free
 import contextlib
 import ctypes
 import gc
@@ -27,15 +28,17 @@ from openpilot.cereal import log
 from openpilot.common.hardware.hw import Paths
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
+from openpilot.common.time_helpers import MIN_DATE, system_time_valid
 from openpilot.system.loggerd.deleter import get_preserved_segments
 from openpilot.system.loggerd.uploader import listdir_by_creation
 
 FRAMES = '/tmp/dashkit_f'  # opendbc's Tesla carstate_ext DASHKIT_FIFO reads it
-PORT = '/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_E0:72:A1:C6:FC:28-if00'
+PORTS = '/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_*-if00'
 MIN_GAP = 0.25
 VIDEO = os.path.join(Paths.log_root(), '*', '[def]camera.hevc')
 LOW_FREE = 0.20
 SERVE = 62401
+MAX_CLIENTS = 4  # one more takes the place of the oldest, so a phone that reconnects always gets in
 OTA_SERVE = 62402
 TOKEN = '/data/tools/dashkit-ota-token'
 PAUSE = '/tmp/dashkit_ota'
@@ -46,8 +49,9 @@ CHUNK = 512  # image bytes per "K" (firmware USB_CHUNK: half its USB buffer)
 BOOT_WAIT = 20.0  # after an install's restart: how long to wait for the DashKit's boot line, to relay it
 REQUEST_WAIT = 2.0  # for an install's whole request line: the reader waits on it
 IMAGE_WAIT = 60.0  # for the whole image
+RESTART_WAIT = 5.0  # before a job that died is started again
 LOCKOUT = 30.0  # no install after a wrong token, so one can't be guessed quickly
-GAPS = '/tmp/dashkitd_gaps.log'  # per minute: the longest wait between two reads of the port, to match the DashKit's USB drops
+LANE_CHANGING = (log.LaneChangeState.laneChangeStarting, log.LaneChangeState.laneChangeFinishing)
 # DashKit lines -> CanPilot's bus: what it receives on its bus 0 (chassis) is can3; what it sent ("E": its controllers
 # don't hear their own) on bus 0 / 1 is can131 / can132 (128 + bus, beside the comma's own 128-130). Its bus 1 (vehicle)
 # isn't passed on: the comma's harness hears it.
@@ -66,30 +70,37 @@ def paused():
     return False
 
 
-def raw(fd):
+def find_port():  # once per connection: an install has to reach the board the reader is on
+  return min(glob.glob(PORTS), default='')
+
+
+def open_port(port, flags):
+  # the DashKit's serial port, ready to use; OSError when it isn't there or goes away meanwhile
   # raw: no echo back to the DashKit, no line-at-a-time reads (TCSANOW: never waits on the port); no HUPCL, so closing the
   # port never drops DTR/RTS (the ESP32-S3's USB-serial resets only on RTS without DTR, but a close shouldn't even try)
-  a = termios.tcgetattr(fd)
-  tty.cfmakeraw(a)
-  a[2] &= ~termios.HUPCL
-  termios.tcsetattr(fd, termios.TCSANOW, a)
+  fd = os.open(port, flags | os.O_NOCTTY)
+  try:
+    a = termios.tcgetattr(fd)
+    tty.cfmakeraw(a)
+    a[2] &= ~termios.HUPCL
+    termios.tcsetattr(fd, termios.TCSANOW, a)
+  except termios.error as e:  # not an OSError
+    os.close(fd)
+    raise OSError(*e.args) from e
+  return fd
 
 
-def boot_line(until):
+def boot_line(port, until):
   # The DashKit's boot line after an install's restart, or None. It logs to USB only while a host talks to it
-  # ("L,1", or the comma status lines this process's writes carry, paused during an install) and logs its boot line
+  # ("L,1", or the comma status lines the sender's writes carry, paused during an install) and logs its boot line
   # again whenever one starts talking: "L,1" once a second until it comes.
   fd, buf, asked = None, b'', 0.0
   try:
     while time.monotonic() < until:
       if fd is None:
         try:
-          fd = os.open(PORT, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-          raw(fd)
+          fd = open_port(port, os.O_RDWR | os.O_NONBLOCK)
         except OSError:  # not back yet
-          if fd is not None:
-            os.close(fd)
-          fd = None
           time.sleep(0.5)
           continue
       try:
@@ -154,8 +165,8 @@ def onroad():
   return not Params().get_bool("IsOffroad")
 
 
-def ota(conn, rfd):
-  # one install, on the reader's own port fd; the 62401 stream waits meanwhile
+def ota(conn, port, rfd):
+  # one install, on the reader's own port and its fd; the 62401 stream waits meanwhile
   def say(text):
     try:
       conn.sendall(text.encode() + b'\n')
@@ -200,13 +211,13 @@ def ota(conn, rfd):
     open(PAUSE, 'w').close()
     w = None
     try:
-      time.sleep(1.0)  # main sees the pause within ~0.35 s; its last line goes out whole first
-      w = os.open(PORT, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
+      time.sleep(1.0)  # the sender sees the pause within ~0.35 s; its last line goes out whole first
+      w = open_port(port, os.O_WRONLY | os.O_NONBLOCK)
       until = time.monotonic() + 30
       put(w, b'O,%d\n' % size, until)
       sent, told, buf = 0, 0, b''
       while time.monotonic() < until:
-        os.utime(PAUSE)  # the check may take minutes: this process's writes stay off meanwhile
+        os.utime(PAUSE)  # the check may take minutes: the sender's writes stay off meanwhile
         if not select.select([rfd], [], [], 0.5)[0]:
           continue
         try:
@@ -216,7 +227,7 @@ def ota(conn, rfd):
         if not b:  # its USB port went away: it restarted
           if sent < size:
             return say(f'O,error the DashKit restarted during the upload ({sent} of {size} bytes)')
-          line = boot_line(time.monotonic() + BOOT_WAIT)  # its reset reason and slots, for the installer
+          line = boot_line(port, time.monotonic() + BOOT_WAIT)  # its reset reason and slots, for the installer
           if line:
             say('L ' + line)
           return say('O,restarted')
@@ -274,6 +285,8 @@ def listener(port, backlog):
 
 
 def reader():
+  with contextlib.suppress(OSError):
+    os.remove(PAUSE)  # an install that died with the last run
   with contextlib.suppress(FileNotFoundError):
     if not stat.S_ISFIFO(os.stat(FRAMES).st_mode):  # a plain file there would keep old frames
       os.remove(FRAMES)
@@ -283,15 +296,11 @@ def reader():
   server, installs = listener(SERVE, 4), listener(OTA_SERVE, 1)
   clients = []
   ask_t = 0
-  # shorter GC pauses while the DashKit's 16 KB send buffer fills (~0.2 s)
-  gc.freeze()
   ask = None  # kept open for the once-a-second "L,1": no open and close each time
-  last = gap = 0  # ns: the latest read, the longest wait between reads this minute
-  minute, reads = time.monotonic_ns() // 60_000_000_000, 0
   while True:
     try:
-      fd = os.open(PORT, os.O_RDONLY | os.O_NOCTTY)
-      raw(fd)
+      port = find_port()
+      fd = open_port(port, os.O_RDONLY)
     except OSError:
       time.sleep(1.0)
       continue
@@ -305,6 +314,8 @@ def reader():
             c.setblocking(False)
             c.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1 << 20)
             clients.append(c)
+            if len(clients) > MAX_CLIENTS:
+              clients.pop(0).close()
           except OSError:
             pass
         if installs in ready:
@@ -313,7 +324,7 @@ def reader():
           except OSError:
             continue
           conn.setblocking(True)
-          ota(conn, fd)
+          ota(conn, port, fd)
           buf = b''
           continue
         if fd not in ready:
@@ -322,19 +333,6 @@ def reader():
         if not b:
           break
         t = time.monotonic_ns()
-        if last:
-          gap = max(gap, t - last)
-        last, reads = t, reads + 1
-        if t // 60_000_000_000 != minute:
-          minute = t // 60_000_000_000
-          try:
-            if os.path.exists(GAPS) and os.path.getsize(GAPS) > 200_000:
-              os.replace(GAPS, GAPS + '.1')
-            with open(GAPS, 'a') as g:
-              g.write(f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} max_gap_ms={gap // 1_000_000} reads={reads} clients={len(clients)}\n")
-          except OSError:
-            pass
-          gap, reads = 0, 0
         buf += b
         cut = buf.rfind(b'\n') + 1
         chunk, buf = buf[:cut], buf[cut:][-256:]
@@ -344,7 +342,7 @@ def reader():
           ask_t = t
           try:
             if ask is None:
-              ask = os.open(PORT, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
+              ask = open_port(port, os.O_WRONLY | os.O_NONBLOCK)
             os.write(ask, b'L,1\n')
           except BlockingIOError:
             pass
@@ -382,11 +380,18 @@ def reader():
     if ask is not None:  # the port went away: a new one comes with it
       os.close(ask)
       ask = None
-    last = 0
     time.sleep(1.0)
 
 
 def clean_video(onroad):
+  st = os.statvfs(Paths.log_root())
+  short = (LOW_FREE * st.f_blocks - st.f_bavail) * st.f_frsize  # bytes missing for LOW_FREE free
+  # parked, video over a day old goes too (not a file from before the clock was set)
+  first, last = MIN_DATE.timestamp(), 0.0
+  if not onroad and system_time_valid():
+    last = time.time() - 86400  # noqa: TID251  (file mtimes are wall clock)
+  if short <= 0 and not last:
+    return
   # like loggerd's deleter: never a bookmarked segment (and the two before it) or one a process holds a lock on
   keep = get_preserved_segments(listdir_by_creation(Paths.log_root()))
   files = []
@@ -400,12 +405,9 @@ def clean_video(onroad):
     except OSError:
       pass
   files.sort()
-  st = os.statvfs(Paths.log_root())
-  short = (LOW_FREE * st.f_blocks - st.f_bavail) * st.f_frsize  # bytes missing for LOW_FREE free
-  old = 0 if onroad else time.time() - 86400  # noqa: TID251  (file mtimes are wall clock)
   for t, size, f in files[:-3]:  # oldest first; not the segment being written
-    if short <= 0 and t >= old:
-      break
+    if short <= 0 and not first < t < last:
+      continue
     try:
       os.remove(f)
       short -= size
@@ -413,42 +415,51 @@ def clean_video(onroad):
       pass
 
 
-def main():
-  # The reader is its own process: sharing the GIL with the loop below, it fell behind a whole-bus stream and about
-  # half of it was lost. It dies with this process (PR_SET_PDEATHSIG), so a restart never leaves two readers.
-  parent = os.getpid()
-  if os.fork() == 0:
-    ctypes.CDLL(None).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
-    if os.getppid() == parent:  # not already orphaned
-      reader()
-    os._exit(0)
+def cleaner():
   os.nice(10)
-  try:
-    os.remove(PAUSE)  # an install that died with the last run
-  except OSError:
-    pass
+  time.sleep(60.0)  # at first the manager doesn't know yet whether the car is on
+  while True:
+    os.waitpid(spawn(lambda: clean_video(onroad())), 0)  # a process each time: loggerd's bookmark lookups are cached for good
+    time.sleep(600.0)
+
+
+def status_line(sm):
+  # what stopped updating counts as off: the DashKit must not go on acting on the last state of a process that died
+  active = sm.alive['selfdriveState'] and sm['selfdriveState'].active
+  mads = sm.alive['selfdriveStateSP'] and sm['selfdriveStateSP'].mads.active
+  lane_change = sm.alive['drivingModelData'] and sm['drivingModelData'].meta.laneChangeState in LANE_CHANGING
+  v = sm['carState'].vCruiseCluster if sm.alive['carState'] else 0
+  return b'C,1,7f0,%02x%02x000000000000\n' % (active | lane_change << 2 | mads << 3, round(v) if 0 < v < 255 else 0)
+
+
+def sender():
+  os.nice(10)
   can = messaging.sub_sock('can', timeout=100)
-  sm = messaging.SubMaster(['selfdriveState', 'selfdriveStateSP', 'carState', 'drivingModelData', 'deviceState'])
-  lane_changing = (log.LaneChangeState.laneChangeStarting, log.LaneChangeState.laneChangeFinishing)
-  fd, sent, party = None, {}, {}
-  t_status = t_clean = t_open = t_pause = 0.0
+  sm = messaging.SubMaster(['selfdriveState', 'selfdriveStateSP', 'carState', 'drivingModelData'])
+  while True:
+    try:
+      fd = open_port(find_port(), os.O_WRONLY | os.O_NONBLOCK)
+    except OSError:
+      time.sleep(1.0)
+      continue
+    messaging.drain_sock_raw(can)  # what came while there was no DashKit
+    try:
+      send(fd, can, sm)
+    except OSError:  # the port went away
+      pass
+    os.close(fd)
+
+
+def send(fd, can, sm):
+  sent, party = {}, {}
+  t_status = t_pause = 0.0
   pend = b''  # bytes of whole lines the port didn't take yet
-  hold = True  # no port, or an install has it: drain CAN, send nothing new
+  hold = False
   while True:
     out, now = [], time.monotonic()
-    if now - t_clean >= 600.0 and sm.seen['deviceState']:  # onroad is known
-      t_clean = now
-      clean_video(sm['deviceState'].started)
     if now - t_pause >= 0.25:
       t_pause = now
-      if fd is None and now - t_open >= 1.0:
-        t_open = now
-        try:
-          fd = os.open(PORT, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
-          raw(fd)  # the device may be new, before the reader has set it up
-        except OSError:
-          pass
-      hold = fd is None or paused()
+      hold = paused()  # an install has the port: drain CAN, send nothing new
     for m in messaging.drain_sock(can, wait_for_one=True):
       for f in () if hold else m.can:
         src = f.src
@@ -467,24 +478,48 @@ def main():
     if now - t_status >= 0.1:
       t_status = now
       sm.update(0)
-      v = sm['carState'].vCruiseCluster
-      lc = sm['drivingModelData'].meta.laneChangeState in lane_changing
-      state = sm['selfdriveState'].active | lc << 2 | sm['selfdriveStateSP'].mads.active << 3
-      out.append(b'C,1,7f0,%02x%02x000000000000\n' % (state, round(v) if 0 < v < 255 else 0))
+      out.append(status_line(sm))
     if hold:  # finish only the line the DashKit has half of, so an install's first line starts clean
       out, pend = [], pend[:pend.find(b'\n') + 1]
-    if fd is None or not (out or pend):
+    if not (out or pend):
       continue
     data = pend + b''.join(out)
     try:
       pend = data[os.write(fd, data):]
     except BlockingIOError:
       pend = data
-    except OSError:
-      os.close(fd)
-      fd, hold, pend = None, True, b''
     if len(pend) > 4096:  # the DashKit isn't reading: drop whole lines, but finish the one it has half of
       pend = pend[:pend.find(b'\n') + 1]
+
+
+def spawn(job):
+  # a job dies with this process (PR_SET_PDEATHSIG), so a restart never leaves two of it
+  parent = os.getpid()
+  pid = os.fork()
+  if pid == 0:
+    ctypes.CDLL(None).prctl(1, signal.SIGKILL)
+    try:
+      if os.getppid() == parent:  # not already orphaned
+        job()
+    except Exception:
+      cloudlog.exception(f"dashkitd: {job.__name__}")
+    finally:
+      os._exit(1)
+  return pid
+
+
+def main():
+  # Processes of their own: sharing the GIL with the sender, the reader fell behind a whole-bus stream and about half of
+  # it was lost, and a cleanup of a full drive takes seconds. One that dies is started again.
+  gc.freeze()  # shorter GC pauses in the reader, while the DashKit's 16 KB send buffer fills (~0.2 s), and shared memory
+  jobs = {spawn(job): job for job in (reader, sender, cleaner)}
+  while True:
+    pid, status = os.wait()
+    job = jobs.pop(pid)
+    cloudlog.error(f"dashkitd: {job.__name__} ended ({status}), starting it again")
+    time.sleep(RESTART_WAIT)
+    jobs[spawn(job)] = job
+
 
 if __name__ == '__main__':
   main()
