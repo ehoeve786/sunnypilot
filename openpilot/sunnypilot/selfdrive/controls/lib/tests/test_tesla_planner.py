@@ -14,6 +14,7 @@ def make_sm(enabled, model_stop=False):
   model = log.ModelDataV2()
   model.action.desiredAcceleration, model.action.shouldStop = 1.0, model_stop
   model.velocity.x = model.orientationRate.z = model.position.x = [0.0] * ModelConstants.IDX_N
+  model.position.t = ModelConstants.T_IDXS
   for lead in model.init('leadsV3', len(ModelConstants.LEAD_T_OFFSETS)):
     lead.t = ModelConstants.LEAD_T_IDXS
     lead.x = lead.v = lead.a = [0.0] * len(ModelConstants.LEAD_T_IDXS)
