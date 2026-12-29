@@ -280,6 +280,10 @@ class TestSpeedLimitAssist(OpenpilotTestCase):
       assert set_speed(kph) in ACTIVE_STATES, kph
     assert set_speed(105) == SpeedLimitAssistState.inactive  # away from it is the driver's own choice
 
+    self.initialize_active_state(start)
+    self.sla.is_active = True
+    assert set_speed(105) == SpeedLimitAssistState.inactive  # and so is going past it
+
   # TODO-SP: test lower CST cases
   def test_rapid_speed_limit_changes(self):
     self.initialize_active_state(self.pcm_long_max_set_speed)

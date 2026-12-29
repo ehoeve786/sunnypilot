@@ -57,13 +57,28 @@ class TestTeslaRoad(OpenpilotTestCase):
       assert ask(regen_kw, a_model) == a_model
 
   def test_moves_up_in_a_queue_at_a_red(self):
-    # a car held short of the line lets the model move it up; at the line it stays
-    for dist, moves in ((20.0, True), (4.0, False)):
+    # behind a queue the model may move the car up; first in line or at the line it stays
+    for dist, lead_d, moves in ((20.0, 6.0, True), (20.0, None, False), (20.0, 30.0, False), (4.0, 3.0, False)):
       road = TeslaRoad(CP)
       drive(road, 10.0, 40.0, RED, 1.0)
       assert road.light_brake
-      a, stop = road.update_e2e(make_sm(light=RED, dist=dist), 0.0, 0.5, False, 0.0)
-      assert (a == 0.5 and not stop) == moves and stop != moves, dist
+      a, _ = road.update_e2e(make_sm(light=RED, dist=dist, lead_d=lead_d), 0.0, 0.5, False, 0.0)
+      assert (a == 0.5) == moves and (moves or a <= 0.0), (dist, lead_d)
+
+  def test_moving_up_ends_gently_at_the_line(self):
+    # the queue is gone and the model wants to go: still an easy stop before the line, also with a car 0.4 s behind the ask
+    for start in (6.5, 8.0, 12.0, 20.0, 40.0):
+      road, v, dist, asks, stopped = TeslaRoad(CP), 0.0, start, [0.0] * 8, False
+      drive(road, 10.0, 40.0, RED, 1.0)
+      road.update_e2e(make_sm(light=RED, dist=dist, lead_d=5.0), 0.0, 0.0, False, 0.0)
+      for _ in range(800):
+        a, stopped = road.update_e2e(make_sm(light=RED, dist=dist), v, 1.0, False, asks[-1])
+        assert a > -1.5, start
+        asks.append(a)
+        v, dist = max(v + asks[-9] * DT_MDL, 0.0), dist - v * DT_MDL
+        if stopped and v < 0.1:
+          break
+      assert stopped and 1.0 < dist < 6.0, (start, dist, v)
 
   def test_wheelspin_cap_holds_off_the_pull_away_push(self):
     sm = make_sm()

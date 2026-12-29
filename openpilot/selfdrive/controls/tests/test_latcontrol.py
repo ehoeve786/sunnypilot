@@ -1,3 +1,5 @@
+import numpy as np
+
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.common.parameterized import parameterized
 
@@ -87,17 +89,19 @@ class TestLatControl(OpenpilotTestCase):
     assert steer(0.05, 5.0, 1.0, leftBlinker=True) != 5.0
 
   def test_tesla_hold_lets_go_in_a_bend(self):
-    # creeping along a 30 m radius: held for a moment, then the model steers until the car stops
+    # creeping along a 30 m radius: held for a moment, then the wheel moves over without a jump and stays there
     steer = self.tesla_steer()
-    angles = [steer(-1 / 30, 5.0, 1.0) for _ in range(100)]
+    angles = np.array([steer(-1 / 30, 5.0, 1.0) for _ in range(400)])
     assert angles[0] == 5.0 and angles[-1] > 50.0
-    assert angles.index(angles[-1]) < 50
-    assert steer(-1 / 30, 40.0, 1.0) == angles[-1]
-    assert steer(-1 / 30, 41.0, 0.0) == 40.0
+    assert np.all((np.diff(angles) >= 0.0) & (np.diff(angles) <= 1.0))
+    assert steer(1 / 30, 50.0, 0.0) == angles[-1]
     # what the model asks jitters at this speed, which on its own doesn't move the wheel
     steer = self.tesla_steer()
     assert all(steer(0.03 * (-1) ** (i // 5), 5.0, 1.0) == 5.0 for i in range(500))
 
-  def test_tesla_no_hold_with_cooperative_steering(self):
-    # the held angle would already have the driver's part in it, which cooperative steering adds again
-    assert self.tesla_steer(coop=True)(0.05, 5.0, 0.0) != 5.0
+  def test_tesla_hold_with_cooperative_steering(self):
+    # the wheel's own angle has the driver's part in it, which cooperative steering adds again: hold what was asked before
+    steer = self.tesla_steer(coop=True)
+    asked = steer(0.01, 60.0, 2.0)
+    assert asked != 60.0
+    assert all(steer(-0.05, 60.0, 0.0) == asked for _ in range(100))

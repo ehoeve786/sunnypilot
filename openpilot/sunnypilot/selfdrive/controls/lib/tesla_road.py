@@ -22,6 +22,7 @@ ASK_DELAY = 0.4  # s, from the ask to the car braking
 STOP_SHORT = 4.0  # m, a light or sign stop ends this far before the line
 GO_DIST = 10.0  # m, the accelerator this close to a stop sign's line is the driver going
 AT_LINE_DIST = 6.0  # m, a car stopped nearer than this is at the line
+MOVE_UP_DECEL = 0.5  # m/s^2
 PASS_SPEED = 5.0  # m/s, over the line faster than this the stop is given up
 NEW_LINE_JUMP = 10.0  # m
 # kg, curb mass plus 136 kg cargo; opendbc dropped CarParams.mass (opendbc #3858)
@@ -48,13 +49,13 @@ class TeslaRoad:
     self.mass = TESLA_MASS.get(CP.carFingerprint, TESLA_MASS["TESLA_MODEL_Y"])
     self.light_stop = self.light_brake = self.sign_coast = self.sign_done = False
     self.light_ignore = self.light_had_yellow = self.lead_short = self.slow_ok = self.wet = False
-    self.light_passed = False
+    self.light_passed = self.move_up = False
     self.dist_last = 0.0
     self.light_green = self.light_yellow = self.light_seen = self.green_launch = self.slip_t = self.light_a = 0.0
     self.since_green = self.since_red = 9.0
 
   def update_e2e(self, sm, v_ego, a_e2e, stop_e2e, a_prev):
-    """Adjust the model's accel ask: regen, gap closing, lights, stop and yield signs. Returns (accel, should_stop)."""
+    """Adjust the model's accel ask: regen, lights, stop and yield signs. Returns (accel, should_stop)."""
     cs, sp, lead = sm['carState'], sm['carStateSP'], sm['radarState'].leadOne
     self.wet = sp.wetRoad or 0 < sp.wiperSpeed < 15
 
@@ -117,9 +118,12 @@ class TeslaRoad:
     in_reach = v_ego * ASK_DELAY + v_ego ** 2 / (2 * (STOP_DECEL_LATE if late else STOP_DECEL)) < dist
     self.light_stop = target and (self.light_stop or ((v_ego < 0.5 or (dist > 5.0 and in_reach)) and
                                                       (self.light_seen >= 0.2 or not red_or_yellow)))
-    # stopped well short of the line: let the car move up with the queue
-    short = v_ego < 0.3 and dist > AT_LINE_DIST
-    self.light_brake = self.light_stop and not short and (self.light_brake or a_light < a_firm)
+    # stopped in a queue well short of the line: let the car move up, at speeds that leave an easy stop
+    queued = v_ego < 0.3 and dist > AT_LINE_DIST and lead.present and lead.dRel < dist
+    self.move_up = self.light_stop and (self.move_up or queued)
+    self.light_brake = self.light_stop and not self.move_up and (self.light_brake or a_light < a_firm)
+    if self.move_up:
+      a_e2e = min(a_e2e, (2 * MOVE_UP_DECEL * max(s_line, 0.0)) ** 0.5 - v_ego)
     # stop signs: coast lightly while < 0.6 m/s^2 would do, then brake firm again
     self.sign_coast = self.light_brake and sp.stopSign and not red_or_yellow and v_ego > 2.0 and \
                       (a_light > -0.6 or (self.sign_coast and a_light > a_firm))
