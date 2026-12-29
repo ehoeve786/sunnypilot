@@ -29,7 +29,6 @@ jobs:
       (github.event.pull_request.head.repo.full_name == 'commaai/openpilot'))
       && fromJSON('["namespace-profile-amd64-8x16"]')
       || fromJSON('["ubuntu-24.04"]') }}
-    timeout-minutes: 5
     steps:
     #- uses: commaai/timeout@v1  # TODO: figure out how to re-enable this. uv download is super slow right now...
     - uses: actions/checkout@v7

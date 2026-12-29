@@ -163,6 +163,7 @@ jobs:
     # opendbc's own CI doesn't run on the fork: every brand's safety tests and the coverage gate, on the pinned commit
     if: github.repository != 'sunnypilot/sunnypilot'
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
     - uses: actions/checkout@v7
     - run: git submodule update --init --depth 1 opendbc_repo

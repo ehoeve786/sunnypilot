@@ -125,7 +125,6 @@ class SunnylinkLayoutMici(NavScroller):
 
     def set_enabled(enabled: bool):
       ui_state.params.put_bool("SunnylinkEnabled", enabled)
-      self._sunnylink_toggle.set_checked(enabled)
       ui_state.update_params()
 
     def on_consent(version: str, enabled: bool):
@@ -142,7 +141,6 @@ class SunnylinkLayoutMici(NavScroller):
                                                  on_decline=lambda: on_consent(sunnylink_consent_declined, False)))
 
     if state:
-      self._sunnylink_toggle.set_checked(False)  # not before it is confirmed
       dlg = BigDialog(tr("Warning"), tr("Admins can potentially access device location, state, and settings and link to online account if paired."))
       dlg.set_back_callback(ask)
       gui_app.push_widget(dlg)

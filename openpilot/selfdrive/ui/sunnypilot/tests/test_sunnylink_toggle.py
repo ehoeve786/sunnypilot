@@ -15,29 +15,28 @@ class TestSunnylinkToggle(OpenpilotTestCase):
     self.params.put_bool("SunnylinkEnabled", False, block=True)
 
   def tap(self, layout, cls, dialogs):
-    """Taps the toggle on, with stand-ins for the dialogs; returns what was put on the screen."""
+    """Taps the toggle on, with stand-ins for the dialogs; returns those."""
     ui_state = SimpleNamespace(params=mock.MagicMock(wraps=self.params), update_params=lambda: None)
     ui_state.params.put_bool.side_effect = lambda key, value: self.params.put_bool(key, value, block=True)
     self.enterContext(mock.patch.object(layout, 'ui_state', ui_state))
-    gui_app = self.enterContext(mock.patch.object(layout, 'gui_app'))
-    for dialog in dialogs:
-      self.enterContext(mock.patch.object(layout, dialog))
+    self.enterContext(mock.patch.object(layout, 'gui_app'))
+    shown = [self.enterContext(mock.patch.object(layout, dialog)) for dialog in dialogs]
     cls._sunnylink_toggle_callback(mock.MagicMock(), True)
-    return gui_app.push_widget
+    return shown
 
   def test_big_screen(self):
-    push = self.tap(big, big.SunnylinkLayout, ['ConfirmDialog'])
-    push.assert_called_once()
-    answer = big.ConfirmDialog.call_args.kwargs['callback']  # ty: ignore[unresolved-attribute]
+    warning, = self.tap(big, big.SunnylinkLayout, ['ConfirmDialog'])
+    answer = warning.call_args.kwargs['callback']
+    assert not self.params.get_bool("SunnylinkEnabled")
     answer(big.DialogResult.CANCEL)
     assert not self.params.get_bool("SunnylinkEnabled")
     answer(big.DialogResult.CONFIRM)
     assert self.params.get_bool("SunnylinkEnabled")
 
   def test_small_screen(self):
-    self.tap(small, small.SunnylinkLayoutMici, ['BigDialog', 'BigConfirmationDialog'])
+    warning, slider = self.tap(small, small.SunnylinkLayoutMici, ['BigDialog', 'BigConfirmationDialog'])
     # closing the warning only brings up the slider
-    small.BigDialog.return_value.set_back_callback.call_args.args[0]()  # ty: ignore[unresolved-attribute]
+    warning.return_value.set_back_callback.call_args.args[0]()
     assert not self.params.get_bool("SunnylinkEnabled")
-    small.BigConfirmationDialog.call_args.args[2]()  # ty: ignore[unresolved-attribute]
+    slider.call_args.args[2]()
     assert self.params.get_bool("SunnylinkEnabled")

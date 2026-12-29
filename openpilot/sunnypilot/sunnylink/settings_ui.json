@@ -2293,6 +2293,17 @@
               "type": "offroad_only"
             }
           ]
+        },
+        {
+          "key": "E2EDistanceControl",
+          "widget": "toggle",
+          "title": "Close Large Gaps",
+          "description": "Speeds up a little more when the car hangs far back from the car ahead.",
+          "enablement": [
+            {
+              "type": "offroad_only"
+            }
+          ]
         }
       ]
     },

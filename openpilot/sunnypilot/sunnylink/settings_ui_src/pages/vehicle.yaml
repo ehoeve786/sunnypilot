@@ -77,6 +77,12 @@ sections:
       equals: true
     enablement:
     - $ref: '#/macros/offroad'
+  - key: E2EDistanceControl
+    widget: toggle
+    title: Close Large Gaps
+    description: Speeds up a little more when the car hangs far back from the car ahead.
+    enablement:
+    - $ref: '#/macros/offroad'
 - id: toyota
   title: Toyota / Lexus Settings
   description: ''

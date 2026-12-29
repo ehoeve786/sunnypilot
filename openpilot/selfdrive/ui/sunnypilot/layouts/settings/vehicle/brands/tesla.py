@@ -21,7 +21,12 @@ class TeslaSettings(BrandSettings):
       param="TeslaMadsScreenButton",
       inline=False,
     )
-    self.distance_control_toggle = toggle_item_sp(tr("Close Large Gaps"), "", param="E2EDistanceControl")
+    self.distance_control_toggle = toggle_item_sp(
+      tr("Close Large Gaps"),
+      tr("Speeds up a little more when the car hangs far back from the car ahead. Can be changed while the vehicle is off."),
+      enabled=ui_state.is_offroad,
+      param="E2EDistanceControl",
+    )
     self.items = [self.coop_steering_toggle, self.mads_screen_button, self.distance_control_toggle]
 
   def update_settings(self):
@@ -51,9 +56,3 @@ class TeslaSettings(BrandSettings):
       mads_screen_button_desc = f"<b>{mads_screen_button_disabled_msg}</b><br><br>{mads_screen_button_desc}"
     self.mads_screen_button.set_description(mads_screen_button_desc)
     self.mads_screen_button.action_item.set_enabled(ui_state.is_offroad())
-
-    distance_control_desc = tr("Speeds up a little more when the car hangs far back from the car ahead.")
-    if not ui_state.is_offroad():
-      distance_control_desc = f"<b>{enable_offroad_msg}</b><br><br>{distance_control_desc}"
-    self.distance_control_toggle.set_description(distance_control_desc)
-    self.distance_control_toggle.action_item.set_enabled(ui_state.is_offroad())

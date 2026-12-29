@@ -29,7 +29,6 @@ from openpilot.common.hardware.hw import Paths
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.time_helpers import MIN_DATE, system_time_valid
-from openpilot.system.loggerd import xattr_cache
 from openpilot.system.loggerd.deleter import get_preserved_segments
 from openpilot.system.loggerd.uploader import listdir_by_creation
 
@@ -71,7 +70,7 @@ def paused():
     return False
 
 
-def find_port():
+def find_port():  # once per connection: an install has to reach the board the reader is on
   return min(glob.glob(PORTS), default='')
 
 
@@ -93,7 +92,7 @@ def open_port(port, flags):
 
 def boot_line(port, until):
   # The DashKit's boot line after an install's restart, or None. It logs to USB only while a host talks to it
-  # ("L,1", or the comma status lines this process's writes carry, paused during an install) and logs its boot line
+  # ("L,1", or the comma status lines the sender's writes carry, paused during an install) and logs its boot line
   # again whenever one starts talking: "L,1" once a second until it comes.
   fd, buf, asked = None, b'', 0.0
   try:
@@ -218,7 +217,7 @@ def ota(conn, port, rfd):
       put(w, b'O,%d\n' % size, until)
       sent, told, buf = 0, 0, b''
       while time.monotonic() < until:
-        os.utime(PAUSE)  # the check may take minutes: this process's writes stay off meanwhile
+        os.utime(PAUSE)  # the check may take minutes: the sender's writes stay off meanwhile
         if not select.select([rfd], [], [], 0.5)[0]:
           continue
         try:
@@ -297,8 +296,6 @@ def reader():
   server, installs = listener(SERVE, 4), listener(OTA_SERVE, 1)
   clients = []
   ask_t = 0
-  # shorter GC pauses while the DashKit's 16 KB send buffer fills (~0.2 s)
-  gc.freeze()
   ask = None  # kept open for the once-a-second "L,1": no open and close each time
   while True:
     try:
@@ -387,8 +384,15 @@ def reader():
 
 
 def clean_video(onroad):
+  st = os.statvfs(Paths.log_root())
+  short = (LOW_FREE * st.f_blocks - st.f_bavail) * st.f_frsize  # bytes missing for LOW_FREE free
+  # parked, video over a day old goes too (not a file from before the clock was set)
+  first, last = MIN_DATE.timestamp(), 0.0
+  if not onroad and system_time_valid():
+    last = time.time() - 86400  # noqa: TID251  (file mtimes are wall clock)
+  if short <= 0 and not last:
+    return
   # like loggerd's deleter: never a bookmarked segment (and the two before it) or one a process holds a lock on
-  xattr_cache._cached_attributes.clear()  # a segment may have been bookmarked since the last pass
   keep = get_preserved_segments(listdir_by_creation(Paths.log_root()))
   files = []
   for f in glob.glob(VIDEO):
@@ -401,12 +405,8 @@ def clean_video(onroad):
     except OSError:
       pass
   files.sort()
-  st = os.statvfs(Paths.log_root())
-  short = (LOW_FREE * st.f_blocks - st.f_bavail) * st.f_frsize  # bytes missing for LOW_FREE free
-  aged = not onroad and system_time_valid()  # parked, over a day old counts too (not a file from before the clock was set)
-  first, last = MIN_DATE.timestamp(), time.time() - 86400  # noqa: TID251  (file mtimes are wall clock)
   for t, size, f in files[:-3]:  # oldest first; not the segment being written
-    if short <= 0 and not (aged and first < t < last):
+    if short <= 0 and not first < t < last:
       continue
     try:
       os.remove(f)
@@ -419,10 +419,7 @@ def cleaner():
   os.nice(10)
   time.sleep(60.0)  # at first the manager doesn't know yet whether the car is on
   while True:
-    try:
-      clean_video(onroad())
-    except OSError:  # loggerd deleted a segment meanwhile
-      cloudlog.exception("dashkitd: video cleanup")
+    os.waitpid(spawn(lambda: clean_video(onroad())), 0)  # a process each time: loggerd's bookmark lookups are cached for good
     time.sleep(600.0)
 
 
@@ -441,11 +438,11 @@ def sender():
   sm = messaging.SubMaster(['selfdriveState', 'selfdriveStateSP', 'carState', 'drivingModelData'])
   while True:
     try:
-      fd = open_port(find_port(), os.O_WRONLY | os.O_NONBLOCK)  # the device may be new, before the reader has set it up
+      fd = open_port(find_port(), os.O_WRONLY | os.O_NONBLOCK)
     except OSError:
       time.sleep(1.0)
       continue
-    messaging.drain_sock(can)  # what came while there was no DashKit
+    messaging.drain_sock_raw(can)  # what came while there was no DashKit
     try:
       send(fd, can, sm)
     except OSError:  # the port went away
@@ -457,12 +454,12 @@ def send(fd, can, sm):
   sent, party = {}, {}
   t_status = t_pause = 0.0
   pend = b''  # bytes of whole lines the port didn't take yet
-  hold = True  # an install has the port: drain CAN, send nothing new
+  hold = False
   while True:
     out, now = [], time.monotonic()
     if now - t_pause >= 0.25:
       t_pause = now
-      hold = paused()
+      hold = paused()  # an install has the port: drain CAN, send nothing new
     for m in messaging.drain_sock(can, wait_for_one=True):
       for f in () if hold else m.can:
         src = f.src
@@ -514,6 +511,7 @@ def spawn(job):
 def main():
   # Processes of their own: sharing the GIL with the sender, the reader fell behind a whole-bus stream and about half of
   # it was lost, and a cleanup of a full drive takes seconds. One that dies is started again.
+  gc.freeze()  # shorter GC pauses in the reader, while the DashKit's 16 KB send buffer fills (~0.2 s), and shared memory
   jobs = {spawn(job): job for job in (reader, sender, cleaner)}
   while True:
     pid, status = os.wait()

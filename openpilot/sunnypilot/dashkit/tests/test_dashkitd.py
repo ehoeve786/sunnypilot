@@ -1,3 +1,4 @@
+import glob
 import hashlib
 import os
 import pty
@@ -14,6 +15,7 @@ from openpilot.cereal import log
 from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.sunnypilot.dashkit import dashkitd
+from openpilot.system.loggerd import xattr_cache
 
 TOKEN = b'right-token'
 IMAGE = b'\xe9' + bytes(63)
@@ -111,10 +113,10 @@ class TestDashKitPort(OpenpilotTestCase):
 
   def test_a_port_that_cannot_be_set_up(self):
     (self.tmp / 'dashkit_1').touch()  # termios.error, as when the DashKit drops off right after the open
-    open_fds = len(os.listdir('/proc/self/fd')) if os.path.exists('/proc/self/fd') else None
+    before = glob.glob('/proc/self/fd/*')
     with self.assertRaises(OSError):
       dashkitd.open_port(dashkitd.find_port(), os.O_RDONLY)
-    assert open_fds is None or len(os.listdir('/proc/self/fd')) == open_fds
+    assert len(glob.glob('/proc/self/fd/*')) == len(before)
 
 
 class TestDashKitJobs(OpenpilotTestCase):
@@ -166,7 +168,7 @@ class TestDashKitCleanup(OpenpilotTestCase):
     self.enterContext(mock.patch.object(dashkitd, 'VIDEO', str(self.root / '*' / '[def]camera.hevc')))
     self.enterContext(mock.patch.object(dashkitd, 'LOW_FREE', 0.0))  # never short of space
     self.marked: set[str] = set()
-    self.enterContext(mock.patch.object(dashkitd.xattr_cache, '_getxattr', lambda path, name: b'1' if os.path.basename(path) in self.marked else None))
+    self.enterContext(mock.patch.object(xattr_cache, '_getxattr', lambda path, name: b'1' if os.path.basename(path) in self.marked else None))
     self.now = time.time()  # noqa: TID251
 
   def segment(self, n, mtime):
@@ -179,7 +181,7 @@ class TestDashKitCleanup(OpenpilotTestCase):
 
   def clean(self, onroad=False):
     with mock.patch.object(dashkitd, 'system_time_valid', lambda: True):
-      dashkitd.clean_video(onroad)
+      os.waitpid(dashkitd.spawn(lambda: dashkitd.clean_video(onroad)), 0)
 
   def test_only_day_old_video_goes_and_only_parked(self):
     old = self.segment(1, self.now - 2 * 86400)

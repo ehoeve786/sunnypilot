@@ -306,6 +306,10 @@ class SunnylinkLayout(Widget):
   def _sunnylink_toggle_callback(self, state: bool):
     sl_consent: bool = ui_state.params.get("CompletedSunnylinkConsentVersion") == sunnylink_consent_version
 
+    def set_enabled(enabled: bool):
+      ui_state.params.put_bool("SunnylinkEnabled", enabled)
+      self._update_description(enabled)
+
     def on_consent_done():
       enabled = ui_state.params.get_bool("SunnylinkEnabled")
       self._update_description(enabled)
@@ -315,8 +319,7 @@ class SunnylinkLayout(Widget):
       if result != DialogResult.CONFIRM:
         return
       if sl_consent:
-        ui_state.params.put_bool("SunnylinkEnabled", True)
-        self._update_description(True)
+        set_enabled(True)
       else:
         gui_app.push_widget(SunnylinkConsentPage(done_callback=on_consent_done))  # stores the choice
 
@@ -329,8 +332,7 @@ class SunnylinkLayout(Widget):
         callback=on_warning,
       ))
     else:
-      ui_state.params.put_bool("SunnylinkEnabled", False)
-      self._update_description(False)
+      set_enabled(False)
 
   def _update_description(self, state: bool):
     if state:
