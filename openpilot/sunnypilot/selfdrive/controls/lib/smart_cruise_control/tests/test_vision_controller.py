@@ -16,7 +16,8 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control import MIN_V
-from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.vision_controller import SmartCruiseControlVision, _ENTERING_PRED_LAT_ACC_TH
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.vision_controller import SmartCruiseControlVision, _ENTERING_PRED_LAT_ACC_TH, \
+  _TURNING_ACC_BP, _TURNING_ACC_V
 from openpilot.common.test import OpenpilotTestCase
 
 VisionState = custom.LongitudinalPlanSP.SmartCruiseControl.VisionState
@@ -205,5 +206,10 @@ class TestSmartCruiseControlVision(OpenpilotTestCase):
       assert float(np.max(pred_lat_accels)) >= th
       assert self.scc_v.max_pred_lat_acc < th
       assert self.scc_v.state == VisionState.enabled
+
+  def test_turning_never_asks_more_in_a_tighter_turn(self):
+    lat_accels = np.arange(0.0, 5.0, 0.05)
+    a_targets = np.interp(lat_accels, _TURNING_ACC_BP, _TURNING_ACC_V)
+    assert np.all(np.diff(a_targets) <= 0)
 
   # TODO-SP: mock modelV2 data to test other states

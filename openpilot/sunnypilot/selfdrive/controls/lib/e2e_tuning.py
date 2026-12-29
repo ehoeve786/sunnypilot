@@ -36,15 +36,15 @@ class E2ETuning:
   The cruise and lead MPC candidates still cap the result."""
 
   def __init__(self, distance_control=None):
-    if distance_control is None:
-      params = Params()
-      distance_control = params.get("E2EDistanceControl") is None or params.get_bool("E2EDistanceControl")  # unset: on
-    self.distance_control = distance_control
+    self.distance_control = Params().get_bool("E2EDistanceControl") if distance_control is None else distance_control
+    self.reset()
+
+  def reset(self):
     self.boost = 0.0
 
   def update(self, sm, v_ego, a_model, a_mpc, a_cruise, v_cruise):
     target = self.boost_target(sm, v_ego, a_model, a_mpc, a_cruise, v_cruise)
-    fall = self.boost if a_model < -0.5 else BOOST_FALL * DT_MDL
+    fall = self.boost if a_model < ACCEL_INTENT_BP[0] else BOOST_FALL * DT_MDL
     self.boost = float(np.clip(target, self.boost - fall, self.boost + BOOST_RISE * DT_MDL))
     return a_model + self.boost
 

@@ -62,8 +62,7 @@ class LongControl:
     self.pid = PIDController(0.0, (CP.longitudinalTuning.kiBP, CP.longitudinalTuning.kiV),
                              rate=1 / DT_CTRL)
     self.last_output_accel = 0.0
-    self.soft_stop = SoftStop() if CP.brand == "tesla" else None
-    self.starting_state = CP.brand == "tesla"
+    self.soft_stop = SoftStop() if CP.brand == "tesla" else None  # Tesla also has the starting state
 
   def reset(self):
     self.pid.reset()
@@ -81,7 +80,7 @@ class LongControl:
       hold = should_stop and SoftStop.holding(CS.vEgo, CS.standstill)
     self.long_control_state = long_control_state_trans(self.CP_SP, active, self.long_control_state,
                                                        hold, CS.brakePressed,
-                                                       CS.cruiseState.standstill, self.starting_state,
+                                                       CS.cruiseState.standstill, self.soft_stop is not None,
                                                        CS.vEgo > V_EGO_STARTING or stop)  # soft stop runs in pid
     soft = stop and self.long_control_state == LongCtrlState.pid and not freeze_integrator
     if self.soft_stop is not None and not soft:

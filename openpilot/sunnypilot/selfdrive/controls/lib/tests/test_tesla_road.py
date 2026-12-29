@@ -1,8 +1,13 @@
+from itertools import product
+
+import numpy as np
+
 from opendbc.car.structs import car
 import openpilot.cereal.messaging as messaging
 from openpilot.common.realtime import DT_MDL
 from openpilot.common.test import OpenpilotTestCase
-from openpilot.sunnypilot.selfdrive.controls.lib.tesla_road import TeslaRoad, CT_LIGHT, GREEN, RED, YELLOW, STOP_DECEL_LATE
+from openpilot.selfdrive.controls.lib.longcontrol import START_ACCEL_MIN
+from openpilot.sunnypilot.selfdrive.controls.lib.tesla_road import TeslaRoad, CT_LIGHT, GREEN, RED, YELLOW, REGEN_SOFTEN, STOP_DECEL_LATE
 
 
 CP = car.CarParams.new_message(brand='tesla', carFingerprint='TESLA_MODEL_Y')  # real struct, so a removed field fails here
@@ -38,9 +43,33 @@ def drive(road, v, dist, light, seconds, gas=False, stop_sign=False, a_prev=0.0)
 
 
 class TestTeslaRoad(OpenpilotTestCase):
-  def test_catch_up_to_far_lead(self):
-    a, stop = TeslaRoad(CP).update_e2e(make_sm(lead_d=80.0, lead_v=20.0), 20.0, 0.0, False, 0.0)
-    assert a == 1.0 and not stop
+  def test_leaves_only_a_little_braking_to_regen(self):
+    def ask(regen_kw, a_model):
+      sm = make_sm()
+      sm['carStateSP'].regenPowerKw = regen_kw
+      return TeslaRoad(CP).update_e2e(sm, 20.0, a_model, False, 0.0)[0]
+    # 70 kW is 1.6 m/s^2 here
+    for a_model in np.arange(-3.0, 0.5, 0.05):
+      assert 0.0 <= ask(70.0, a_model) - a_model <= REGEN_SOFTEN + 1e-6, a_model
+    assert ask(70.0, -1.7) > -1.65 and ask(70.0, -2.1) == -2.1
+    # no regen power known, or little of it (cold or full battery): the model's ask as it is
+    for regen_kw, a_model in product((0.0, 5.0, 30.0), (-0.5, -1.0, -2.0)):
+      assert ask(regen_kw, a_model) == a_model
+
+  def test_moves_up_in_a_queue_at_a_red(self):
+    # a car held short of the line lets the model move it up; at the line it stays
+    for dist, moves in ((20.0, True), (4.0, False)):
+      road = TeslaRoad(CP)
+      drive(road, 10.0, 40.0, RED, 1.0)
+      assert road.light_brake
+      a, stop = road.update_e2e(make_sm(light=RED, dist=dist), 0.0, 0.5, False, 0.0)
+      assert (a == 0.5 and not stop) == moves and stop != moves, dist
+
+  def test_wheelspin_cap_holds_off_the_pull_away_push(self):
+    sm = make_sm()
+    sm['carStateSP'].rearSlip = 1.0
+    assert TeslaRoad(CP).cap(sm, 0.5, 1.8) <= START_ACCEL_MIN - 0.01
+    assert TeslaRoad(CP).cap(sm, 5.0, 1.8) == 0.5
 
   def test_red_ignored_when_lead_drives_through(self):
     road = TeslaRoad(CP)

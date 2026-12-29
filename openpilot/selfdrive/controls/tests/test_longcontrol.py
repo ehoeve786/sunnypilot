@@ -63,7 +63,7 @@ class TestLongControlStateTransition(OpenpilotTestCase):
       assert next_state == expected
 
 
-class TestLaunch:
+class TestLaunch(OpenpilotTestCase):
   def test_start_accel_until_starting_speed(self):
     CP = car.CarParams.new_message(brand='tesla')
     CP.longitudinalTuning.kiBP, CP.longitudinalTuning.kiV = [0.0], [0.0]

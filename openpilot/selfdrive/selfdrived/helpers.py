@@ -28,9 +28,9 @@ class ExcessiveActuationCheck:
     # CS.aEgo can be noisy to bumps in the road, transitioning from standstill, losing traction, etc.
     # longitudinal
     accel_calibrated = calibrated_pose.acceleration.x
-    self._long_engaged_counter = self._long_engaged_counter + 1 if sm['carControl'].longActive else 0
-    excessive_long_actuation = self._long_engaged_counter > MIN_ENGAGE_BUFFER and \
-                               ((not CS.gasPressed and accel_calibrated > ACCEL_MAX * 2) or accel_calibrated < ACCEL_MIN * 2)
+    long_engaged = sm['carControl'].longActive and not sm['carControl'].cruiseControl.override  # Tesla stays longActive on gas
+    self._long_engaged_counter = self._long_engaged_counter + 1 if long_engaged else 0
+    excessive_long_actuation = self._long_engaged_counter > MIN_ENGAGE_BUFFER and (accel_calibrated > ACCEL_MAX * 2 or accel_calibrated < ACCEL_MIN * 2)
 
     # lateral
     yaw_rate = calibrated_pose.angular_velocity.yaw

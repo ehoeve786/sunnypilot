@@ -1,6 +1,7 @@
 from opendbc.car.structs import car
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal import custom
+from openpilot.common.test import OpenpilotTestCase
 from openpilot.selfdrive.controls.lib.longcontrol import LongControl, LongCtrlState
 from openpilot.sunnypilot.selfdrive.controls.lib.soft_stop import SoftStop, CAP
 
@@ -15,7 +16,7 @@ def lead_and_plan(lead_d=None, a_target=-0.5, end_speed=0.0):
   return lead, plan
 
 
-class TestSoftStop:
+class TestSoftStop(OpenpilotTestCase):
   def test_wants(self):
     ss = SoftStop()
     lead, plan = lead_and_plan(lead_d=8.0)
@@ -46,7 +47,7 @@ class TestSoftStop:
     assert out < -0.25 - 0.5
 
 
-class TestLongControlSoftStop:
+class TestLongControlSoftStop(OpenpilotTestCase):
   def test_soft_then_stopping_then_release(self):
     CP = car.CarParams.new_message(brand='tesla', stopAccel=-2.0)
     CP.longitudinalTuning.kiBP, CP.longitudinalTuning.kiV = [0.0], [0.0]
@@ -60,4 +61,4 @@ class TestLongControlSoftStop:
     assert LoC.long_control_state == LongCtrlState.stopping
     plan.aTarget = 0.3
     LoC.update(True, CS, 0.3, False, (-3.5, 2.0), lead=lead, plan=plan)
-    assert LoC.long_control_state == LongCtrlState.pid
+    assert LoC.long_control_state == LongCtrlState.starting  # the pull-away push
