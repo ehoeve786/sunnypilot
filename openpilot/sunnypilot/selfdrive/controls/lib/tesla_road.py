@@ -16,7 +16,7 @@ STOP_DECEL, STOP_DECEL_LATE = 3.0, 3.4  # m/s^2, the most a light or sign stop m
 EASE_JERK = 2.5  # m/s^3, how fast light braking builds once it is behind
 ASK_DELAY = 0.4  # s, from the ask to the car braking
 STOP_SHORT = 4.0  # m, a light or sign stop ends this far before the line
-GO_DIST = 10.0  # m, the accelerator this close to the line (or while held) is the driver going
+GO_DIST = 10.0  # m, the accelerator this close to a stop sign's line is the driver going
 PASS_SPEED = 5.0  # m/s, over the line faster than this the stop is given up
 NEW_LINE_JUMP = 10.0  # m
 # kg, curb mass plus 136 kg cargo; opendbc dropped CarParams.mass (opendbc #3858)
@@ -30,6 +30,7 @@ def decel(v_from, v_to, d):
 
 def eased_stop_dist(v, a, a_stop, jerk=EASE_JERK):
   """Distance to stop from v when braking builds from accel a to a_stop (< 0) at jerk, then holds."""
+  v = max(v, 0.0)  # vEgo dips below 0 as the car comes to rest
   t = min(max(a - a_stop, 0.0), a + (a * a + 2 * jerk * v) ** 0.5) / jerk  # the ease ends at a_stop or at standstill
   v_t = v + a * t - jerk * t ** 2 / 2
   return v * t + a * t ** 2 / 2 - jerk * t ** 3 / 6 + v_t ** 2 / (2 * -a_stop)
@@ -85,9 +86,7 @@ class TeslaRoad:
     # sign_done, light_ignore and light_passed belong to one stop line: a line that jumps farther away is the next one
     new_line = dist > self.dist_last + NEW_LINE_JUMP
     self.dist_last = dist
-    held = self.light_stop and v_ego < 0.3
-    driver_go = cs.gasPressed and (held or dist < GO_DIST)
-    self.sign_done = sp.stopSign and dist < STOP_LOOKAHEAD and not new_line and (self.sign_done or driver_go)
+    self.sign_done = sp.stopSign and dist < STOP_LOOKAHEAD and not new_line and (self.sign_done or (cs.gasPressed and dist < GO_DIST))
 
     # under 0.3 s of anything else doesn't restart what is known about a red or yellow
     self.since_red = 0.0 if red_or_yellow else self.since_red + DT_MDL
@@ -102,10 +101,11 @@ class TeslaRoad:
     self.lead_short = sp.trafficLight == RED and dist > 0.0 and lead.present and (self.lead_short or lead.dRel < dist)
     lead_through = self.light_seen < 2.0 and self.lead_short and lead.vLead > 3.0 and lead.dRel > dist + 2.0
     self.light_ignore = sp.trafficLight == RED and not new_line and (self.light_ignore or lead_through)
-    # the driver drove on, or the line was crossed too fast to stop near it: that light is done until it changes
-    drove_on = self.light_stop and (driver_go or (dist <= 0.0 and v_ego > PASS_SPEED))
-    self.light_passed = red_or_yellow and not new_line and (self.light_passed or drove_on)
+    # over the line on the accelerator, or too fast to stop near it: that light is done until it changes
+    drove_on = self.light_stop and dist <= 0.0 and (cs.gasPressed or v_ego > PASS_SPEED)
+    self.light_passed = self.since_red < 0.3 and not new_line and (self.light_passed or drove_on)
     blocked = sp.controlType == CT_LIGHT and lead.present and lead.vLead < 1.0 and 2.0 < lead.dRel - dist < 25.0
+    held = self.light_stop and v_ego < 0.3
 
     # yellows here last ~3 s: if we'd reach the line after red, allow up to 3.4 m/s^2
     self.light_yellow = self.light_yellow + DT_MDL if sp.trafficLight == YELLOW else 0.0

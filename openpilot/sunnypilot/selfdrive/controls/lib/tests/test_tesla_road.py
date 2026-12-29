@@ -119,12 +119,34 @@ class TestTeslaRoad(OpenpilotTestCase):
     a, stop = road.update_e2e(make_sm(light=RED, dist=0.0), v, 0.5, False, 0.5)
     assert a == 0.5 and not stop
 
-  def test_accelerator_far_from_the_line_keeps_the_stop(self):
+  def test_accelerator_before_the_line_keeps_the_stop(self):
+    for approach, press in ((0.5, 1.0), (20.0, 0.3)):  # while driving up to the light, and a tap while held at it
+      road = TeslaRoad(CP)
+      v, dist, _, _ = drive(road, 12.0, 100.0, RED, approach)
+      v, dist, _, _ = drive(road, v, dist, RED, press, gas=True)
+      assert road.light_stop
+      v, dist, _, _ = drive(road, v, dist, RED, 30.0)
+      assert v < 0.1 and dist > 0.0, (approach, v, dist)
+
+  def test_a_light_passed_stays_passed(self):
+    # one green frame while the car crawls on past the line doesn't bring the stop back
     road = TeslaRoad(CP)
-    v, dist, _, _ = drive(road, 10.0, 100.0, RED, 1.0, gas=True)
-    assert road.light_stop
-    v, dist, _, _ = drive(road, v, dist, RED, 30.0)
-    assert v < 0.1 and dist > 0.0
+    v, dist, _, _ = drive(road, 0.0, 5.0, RED, 1.0)
+    v, dist, _, _ = drive(road, v, dist, RED, 4.0, gas=True)
+    assert dist < 0.0 and road.light_passed
+    for light in (GREEN, RED, RED):
+      _, stop = road.update_e2e(make_sm(light=light), 0.4, 0.5, False, 0.5)
+      assert not stop and not road.light_stop
+
+  def test_speed_below_zero_at_rest(self):
+    # the car's filtered speed dips under 0 on every stop
+    for light, sign in ((RED, False), (0, True)):
+      road = TeslaRoad(CP)
+      _, dist, _, a = drive(road, 12.0, 60.0, light, 20.0, stop_sign=sign)
+      assert road.light_brake
+      for v in (-0.01, -0.08):
+        a, _ = road.update_e2e(make_sm(light=light, dist=dist, stop_sign=sign), v, 0.0, False, a)
+        assert -STOP_DECEL_LATE <= a <= 0.0
 
   def test_the_next_line_is_a_new_stop(self):
     # a stop sign passed on the accelerator, then the next one with the sign reported all the way
