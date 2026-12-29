@@ -130,8 +130,6 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       output_a_target_e2e = self.e2e_tuning.update(sm, v_ego, output_a_target_e2e, output_a_target_mpc, self.a_cruise, v_cruise)
     if self.tesla_road is not None:
       output_a_target_e2e, output_should_stop_e2e = self.tesla_road.update_e2e(sm, v_ego, output_a_target_e2e, output_should_stop_e2e, a_prev)
-      # folded in here: output_should_stop takes one assignment per frame, each one is a step of its release debounce
-      output_should_stop_e2e = output_should_stop_e2e or self.tesla_road.should_stop(sm, v_ego)
 
     candidates = [(output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
                   (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop),

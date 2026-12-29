@@ -131,21 +131,20 @@ def put(w, data, until):
 
 
 def take(conn, n, until, line=False):
-  # up to n bytes by the deadline however slowly they come; with line, no further than the read that brings a newline
-  buf = b''
-  while len(buf) < n and not (line and b'\n' in buf):
-    left = until - time.monotonic()
-    if left <= 0:
-      break
-    conn.settimeout(left)
+  # up to n bytes by the deadline; with line, no further than the read that brings a newline
+  parts = []
+  while n > 0 and select.select([conn], [], [], max(0.0, until - time.monotonic()))[0]:
     try:
-      b = conn.recv(n - len(buf))
+      b = conn.recv(n)
     except OSError:
       break
     if not b:
       break
-    buf += b
-  return buf
+    parts.append(b)
+    n -= len(b)
+    if line and b'\n' in b:
+      break
+  return b''.join(parts)
 
 
 refused_t = -LOCKOUT  # when the reader last refused an install request
@@ -166,13 +165,13 @@ def ota(conn, rfd):
       cloudlog.warning(f"dashkitd: install request from {conn.getpeername()} refused: {why}")
     say(f'R {why}')
   try:
+    conn.settimeout(30)
     # a client these two turn away is never read from, so it can't hold the reader
     if not Params().get_bool("IsOffroad"):
       return say('R no installs while the car is on')
     if time.monotonic() - refused_t < LOCKOUT:
       return say(f'R wait {LOCKOUT:.0f} s after a refused request')
     head, _, image = take(conn, 300, time.monotonic() + REQUEST_WAIT, line=True).partition(b'\n')
-    conn.settimeout(REQUEST_WAIT)
     head = head.split()
     if len(head) != 4 or head[0] != b'OTA' or not head[1].isdigit():
       return refuse('not an install request')
@@ -186,10 +185,8 @@ def ota(conn, rfd):
       return refuse('wrong install token')
     if not 0 < size <= SLOT:
       return say(f'R the image must be 1 byte to {SLOT} bytes')
-    conn.settimeout(30)
     say('S')  # only now the image: a refusal above reaches a client that isn't still sending
     image += take(conn, size - len(image), time.monotonic() + IMAGE_WAIT)
-    conn.settimeout(30)
     if len(image) != size:
       return say('R the image came in short')
     if hashlib.sha256(image).hexdigest() != digest:

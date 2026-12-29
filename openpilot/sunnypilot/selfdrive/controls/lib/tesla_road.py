@@ -16,10 +16,9 @@ STOP_DECEL, STOP_DECEL_LATE = 3.0, 3.4  # m/s^2, the most a light or sign stop m
 EASE_JERK = 2.5  # m/s^3, how fast light braking builds once it is behind
 ASK_DELAY = 0.4  # s, from the ask to the car braking
 STOP_SHORT = 4.0  # m, a light or sign stop ends this far before the line
-GENTLE_DECEL = 1.0  # m/s^2, the most for a red with no yellow first, while a stop needs less than GENTLE_MAX_NEED
-GENTLE_MAX_NEED = 1.5  # m/s^2
-PASS_SPEED = 5.0  # m/s, crossing the line faster than this, braking on would end well inside the intersection: the stop is given up
-NEW_LINE_JUMP = 10.0  # m, a stop line this much farther than the last one is the next intersection
+GO_DIST = 10.0  # m, the accelerator this close to the line (or while held) is the driver going
+PASS_SPEED = 5.0  # m/s, over the line faster than this the stop is given up
+NEW_LINE_JUMP = 10.0  # m
 # kg, curb mass plus 136 kg cargo; opendbc dropped CarParams.mass (opendbc #3858)
 TESLA_MASS = {"TESLA_MODEL_3": 2035.0, "TESLA_MODEL_Y": 2208.0, "TESLA_MODEL_X": 2631.0}
 
@@ -31,14 +30,9 @@ def decel(v_from, v_to, d):
 
 def eased_stop_dist(v, a, a_stop, jerk=EASE_JERK):
   """Distance to stop from v when braking builds from accel a to a_stop (< 0) at jerk, then holds."""
-  t_ease = max(a - a_stop, 0.0) / jerk
-  t_stop = (a + (a * a + 2 * jerk * v) ** 0.5) / jerk  # v + a*t - jerk*t^2/2 = 0
-  t = min(t_ease, t_stop)
-  d = v * t + a * t ** 2 / 2 - jerk * t ** 3 / 6
-  if t_stop > t_ease:
-    v_eased = v + a * t - jerk * t ** 2 / 2
-    d += v_eased ** 2 / (2 * -a_stop)
-  return d
+  t = min(max(a - a_stop, 0.0), a + (a * a + 2 * jerk * v) ** 0.5) / jerk  # the ease ends at a_stop or at standstill
+  v_t = v + a * t - jerk * t ** 2 / 2
+  return v * t + a * t ** 2 / 2 - jerk * t ** 3 / 6 + v_t ** 2 / (2 * -a_stop)
 
 
 class TeslaRoad:
@@ -48,10 +42,10 @@ class TeslaRoad:
     self.mass = TESLA_MASS.get(CP.carFingerprint, TESLA_MASS["TESLA_MODEL_Y"])
     self.light_stop = self.light_brake = self.sign_coast = self.sign_done = False
     self.light_ignore = self.light_had_yellow = self.lead_short = self.slow_ok = self.wet = False
-    self.light_passed = self.gentle_done = False
+    self.light_passed = False
     self.dist_last = 0.0
     self.light_green = self.light_yellow = self.light_seen = self.green_launch = self.slip_t = self.light_a = 0.0
-    self.since_green = 9.0
+    self.since_green = self.since_red = 9.0
 
   def update_e2e(self, sm, v_ego, a_e2e, stop_e2e, a_prev):
     """Adjust the model's accel ask: regen, gap closing, lights, stop and yield signs. Returns (accel, should_stop)."""
@@ -91,21 +85,27 @@ class TeslaRoad:
     # sign_done, light_ignore and light_passed belong to one stop line: a line that jumps farther away is the next one
     new_line = dist > self.dist_last + NEW_LINE_JUMP
     self.dist_last = dist
-    self.sign_done = sp.stopSign and dist < STOP_LOOKAHEAD and not new_line and (self.sign_done or cs.gasPressed)
+    held = self.light_stop and v_ego < 0.3
+    driver_go = cs.gasPressed and (held or dist < GO_DIST)
+    self.sign_done = sp.stopSign and dist < STOP_LOOKAHEAD and not new_line and (self.sign_done or driver_go)
 
+    # under 0.3 s of anything else doesn't restart what is known about a red or yellow
+    self.since_red = 0.0 if red_or_yellow else self.since_red + DT_MDL
+    if red_or_yellow:
+      self.light_seen += DT_MDL
+    elif self.since_red >= 0.3:
+      self.light_seen = 0.0
+    self.light_had_yellow = self.since_red < 0.3 and (self.light_had_yellow or sp.trafficLight == YELLOW)
+    fresh_red = sp.trafficLight == RED and not self.light_had_yellow
     # a red that a moving lead crosses within 2 s, having been short of the line on red, belongs to another lane:
     # ignore it until the light changes
-    self.light_seen = self.light_seen + DT_MDL if red_or_yellow else 0.0
-    self.light_had_yellow = red_or_yellow and (self.light_had_yellow or sp.trafficLight == YELLOW)
-    fresh_red = sp.trafficLight == RED and not self.light_had_yellow
     self.lead_short = sp.trafficLight == RED and dist > 0.0 and lead.present and (self.lead_short or lead.dRel < dist)
     lead_through = self.light_seen < 2.0 and self.lead_short and lead.vLead > 3.0 and lead.dRel > dist + 2.0
     self.light_ignore = sp.trafficLight == RED and not new_line and (self.light_ignore or lead_through)
-    # the driver drove on with the accelerator, or the line was passed while moving: that light is done until it changes
-    drove_on = self.light_stop and (cs.gasPressed or (dist <= 0.0 and v_ego > PASS_SPEED))
+    # the driver drove on, or the line was crossed too fast to stop near it: that light is done until it changes
+    drove_on = self.light_stop and (driver_go or (dist <= 0.0 and v_ego > PASS_SPEED))
     self.light_passed = red_or_yellow and not new_line and (self.light_passed or drove_on)
     blocked = sp.controlType == CT_LIGHT and lead.present and lead.vLead < 1.0 and 2.0 < lead.dRel - dist < 25.0
-    held = self.light_stop and v_ego < 0.3
 
     # yellows here last ~3 s: if we'd reach the line after red, allow up to 3.4 m/s^2
     self.light_yellow = self.light_yellow + DT_MDL if sp.trafficLight == YELLOW else 0.0
@@ -115,7 +115,7 @@ class TeslaRoad:
     target = dist < STOP_LOOKAHEAD and (light or (sp.stopSign and not self.sign_done) or blocked or green_wait)
     # taken on only if full braking, once the car reacts, still stops by the line
     in_reach = v_ego * ASK_DELAY + v_ego ** 2 / (2 * (STOP_DECEL_LATE if late else STOP_DECEL)) < dist
-    self.light_stop = target and (self.light_stop or ((dist > 5.0 or v_ego < 0.5) and (in_reach or v_ego < 0.5) and
+    self.light_stop = target and (self.light_stop or ((v_ego < 0.5 or (dist > 5.0 and in_reach)) and
                                                       (self.light_seen >= 0.2 or not red_or_yellow)))
     self.light_brake = self.light_stop and (self.light_brake or a_light < a_firm)
     # stop signs: coast lightly while < 0.6 m/s^2 would do, then brake firm again
@@ -132,11 +132,8 @@ class TeslaRoad:
       self.light_a = min(a_light, self.light_a)
     else:
       self.light_a = rate_limit(-0.15 if self.sign_coast else a_light, self.light_a, -j * DT_MDL, DT_MDL)
-    # a red with no yellow first: <= 1 m/s^2 for 1.5 s, once per stop and only while the stop needs little
-    gentle = fresh_red and self.light_seen < 1.5 and a_light > -GENTLE_MAX_NEED and not self.gentle_done
-    self.gentle_done = self.light_stop and (self.gentle_done or not gentle)
-    if gentle:
-      self.light_a = max(self.light_a, -GENTLE_DECEL)
+    if fresh_red and self.light_seen < 1.5 and a_light > -1.5:  # a red with no yellow first, while the stop needs little
+      self.light_a = max(self.light_a, -1.0)
     if self.light_brake and self.light_a <= a_e2e:  # never less braking than the model asks
       a_e2e = self.light_a
       stop_e2e = self.at_line(v_ego, dist)
@@ -165,7 +162,7 @@ class TeslaRoad:
       a_turn = decel(v_ego, TURN_SPEED_LEFT if left else TURN_SPEED_RIGHT, dist)
       if a_turn < -0.8:
         a_e2e = min(a_e2e, max(a_turn, -2.0))
-    return a_e2e, stop_e2e
+    return a_e2e, stop_e2e or (self.light_stop and self.at_line(v_ego, dist))
 
   def cap(self, sm, v_ego, a_target):
     """Cap the chosen accel: wheelspin, wet road, mid-curve, and the model path's curvature ahead."""
@@ -189,6 +186,3 @@ class TeslaRoad:
   @staticmethod
   def at_line(v_ego, dist):
     return v_ego < 0.5 and dist < 6.0
-
-  def should_stop(self, sm, v_ego):
-    return self.light_stop and self.at_line(v_ego, sm['carStateSP'].stopLineDist)
