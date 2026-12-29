@@ -1,23 +1,43 @@
 from opendbc.car.structs import car
 import openpilot.cereal.messaging as messaging
-from openpilot.sunnypilot.selfdrive.controls.lib.tesla_road import TeslaRoad, CT_LIGHT, GREEN, RED
+from openpilot.common.realtime import DT_MDL
+from openpilot.common.test import OpenpilotTestCase
+from openpilot.sunnypilot.selfdrive.controls.lib.tesla_road import TeslaRoad, CT_LIGHT, GREEN, RED, YELLOW, STOP_DECEL_LATE
 
 
 CP = car.CarParams.new_message(brand='tesla', carFingerprint='TESLA_MODEL_Y')  # real struct, so a removed field fails here
 
 
-def make_sm(light=0, dist=0.0, lead_d=None, lead_v=0.0):
-  # real messages, so a wrong field name fails here and not in the car
-  sm = {s: getattr(messaging.new_message(s), s) for s in ('carState', 'carStateSP', 'radarState', 'controlsState', 'modelV2')}
+def set_line(sm, light, dist):
   sp = sm['carStateSP']
   sp.trafficLight, sp.stopLineDist, sp.controlType = light, dist, CT_LIGHT if light else 0
+
+
+def make_sm(light=0, dist=0.0, lead_d=None, lead_v=0.0, gas=False, stop_sign=False):
+  # real messages, so a wrong field name fails here and not in the car
+  sm = {s: getattr(messaging.new_message(s), s) for s in ('carState', 'carStateSP', 'radarState', 'controlsState', 'modelV2')}
+  sm['carState'].gasPressed, sm['carStateSP'].stopSign = gas, stop_sign
+  set_line(sm, light, dist)
   if lead_d is not None:
     lead = sm['radarState'].leadOne
     lead.present, lead.dRel, lead.vLead = True, lead_d, lead_v
   return sm
 
 
-class TestTeslaRoad:
+def drive(road, v, dist, light, seconds, gas=False, stop_sign=False, a_prev=0.0):
+  """Closed loop: the car follows the ask (the accelerator wins). light: a color, or a function of time.
+  Returns (v, dist to the line, hardest ask, last ask)."""
+  sm, a_min = make_sm(gas=gas, stop_sign=stop_sign), 0.0
+  for i in range(round(seconds / DT_MDL)):
+    set_line(sm, light(i * DT_MDL) if callable(light) else light, max(dist, 0.0))
+    a_prev, _ = road.update_e2e(sm, v, 0.0, False, a_prev)
+    a_min = min(a_min, a_prev)
+    dist -= v * DT_MDL
+    v = max(v + (max(a_prev, 1.0) if gas else a_prev) * DT_MDL, 0.0)
+  return v, dist, a_min, a_prev
+
+
+class TestTeslaRoad(OpenpilotTestCase):
   def test_catch_up_to_far_lead(self):
     a, stop = TeslaRoad(CP).update_e2e(make_sm(lead_d=80.0, lead_v=20.0), 20.0, 0.0, False, 0.0)
     assert a == 1.0 and not stop
@@ -43,7 +63,7 @@ class TestTeslaRoad:
     road = TeslaRoad(CP)
     sm = make_sm()
     assert road.cap(sm, 10.0, 2.0) <= 2.0
-    assert not road.should_stop(sm, 0.0)
+    assert not road.update_e2e(sm, 0.0, 0.0, False, 0.0)[1]
 
   def test_turn_eases_from_outer_lane(self):
     def turn_sm(left_lane, lane_change='off'):
@@ -58,3 +78,82 @@ class TestTeslaRoad:
     # a lane further left: a lane change, not a turn
     assert TeslaRoad(CP).update_e2e(turn_sm(True), 15.0, 0.0, False, 0.0)[0] == 0.0
     assert TeslaRoad(CP).update_e2e(turn_sm(False, lane_change='laneChangeStarting'), 15.0, 0.0, False, 0.0)[0] == 0.0
+
+  def test_a_stop_taken_on_ends_before_the_line(self):
+    # a yellow or a sudden red at any distance: either the stop is left alone, or it ends short of the line
+    for light in (lambda t: YELLOW if t < 3.5 else RED, RED):
+      for v0 in (8.0, 14.0, 20.0, 25.0):
+        for d0 in range(10, 150, 5):
+          road = TeslaRoad(CP)
+          drive(road, v0, 200.0, GREEN, 1.0)
+          v, dist, a_min, _ = drive(road, v0, float(d0), light, 25.0)
+          assert a_min >= -STOP_DECEL_LATE
+          if a_min < -0.1:
+            assert v < 0.1 and dist > 0.0, (v0, d0, v, dist)
+          else:
+            assert v == v0, (v0, d0)
+
+  def test_never_less_braking_than_the_model(self):
+    road = TeslaRoad(CP)
+    drive(road, 15.0, 200.0, RED, 3.0)
+    for a_model in (0.0, -1.0, -1.8, -3.0):
+      a, _ = road.update_e2e(make_sm(light=RED, dist=60.0), 15.0, a_model, False, 0.0)
+      assert road.light_stop and a <= a_model
+
+  def test_one_green_frame_keeps_the_braking(self):
+    road = TeslaRoad(CP)
+    drive(road, 20.0, 200.0, RED, 3.0)
+    v, dist, _, a = drive(road, 20.0, 110.0, RED, 2.0)
+    assert a < -1.5
+    v, dist, _, a_blip = drive(road, v, dist, GREEN, DT_MDL, a_prev=a)
+    _, _, _, a_after = drive(road, v, dist, RED, DT_MDL, a_prev=a_blip)
+    assert a_blip < -1.5 and a_after < -1.5
+
+  def test_driving_on_through_a_red_ends_the_stop(self):
+    road = TeslaRoad(CP)
+    v, dist, _, _ = drive(road, 12.0, 60.0, RED, 20.0)
+    assert v < 0.1 and dist > 0.0 and road.light_stop
+    # a right turn on red with the accelerator, then the pedal comes up past the line while the red is still reported
+    v, dist, _, _ = drive(road, v, dist, RED, 3.0, gas=True)
+    assert dist < 0.0 and not road.light_stop
+    a, stop = road.update_e2e(make_sm(light=RED, dist=0.0), v, 0.5, False, 0.5)
+    assert a == 0.5 and not stop
+
+  def test_accelerator_before_the_line_keeps_the_stop(self):
+    for approach, press in ((0.5, 1.0), (20.0, 0.3)):  # while driving up to the light, and a tap while held at it
+      road = TeslaRoad(CP)
+      v, dist, _, _ = drive(road, 12.0, 100.0, RED, approach)
+      v, dist, _, _ = drive(road, v, dist, RED, press, gas=True)
+      assert road.light_stop
+      v, dist, _, _ = drive(road, v, dist, RED, 30.0)
+      assert v < 0.1 and dist > 0.0, (approach, v, dist)
+
+  def test_a_light_passed_stays_passed(self):
+    # one green frame while the car crawls on past the line doesn't bring the stop back
+    road = TeslaRoad(CP)
+    v, dist, _, _ = drive(road, 0.0, 5.0, RED, 1.0)
+    v, dist, _, _ = drive(road, v, dist, RED, 4.0, gas=True)
+    assert dist < 0.0 and road.light_passed
+    for light in (GREEN, RED, RED):
+      _, stop = road.update_e2e(make_sm(light=light), 0.4, 0.5, False, 0.5)
+      assert not stop and not road.light_stop
+
+  def test_speed_below_zero_at_rest(self):
+    # the car's filtered speed dips under 0 on every stop
+    for light, sign in ((RED, False), (0, True)):
+      road = TeslaRoad(CP)
+      _, dist, _, a = drive(road, 12.0, 60.0, light, 20.0, stop_sign=sign)
+      assert road.light_brake
+      for v in (-0.01, -0.08):
+        a, _ = road.update_e2e(make_sm(light=light, dist=dist, stop_sign=sign), v, 0.0, False, a)
+        assert -STOP_DECEL_LATE <= a <= 0.0
+
+  def test_the_next_line_is_a_new_stop(self):
+    # a stop sign passed on the accelerator, then the next one with the sign reported all the way
+    road = TeslaRoad(CP)
+    drive(road, 0.0, 3.0, 0, 2.0, stop_sign=True)
+    assert road.light_stop
+    drive(road, 0.0, 3.0, 0, DT_MDL, gas=True, stop_sign=True)
+    assert road.sign_done and not road.light_stop
+    v, dist, _, _ = drive(road, 10.0, 90.0, 0, 30.0, stop_sign=True)
+    assert v < 0.1 and dist > 0.0

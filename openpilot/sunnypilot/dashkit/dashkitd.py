@@ -4,7 +4,7 @@
 #    bit 3 MADS active; byte 1: set speed km/h), plus party-bus (bus 2) and Autopilot-side (bus 3) frames, each id <= 4 Hz
 #  - from the DashKit: its chassis bus as candump lines to TCP 62401 clients (CanPilot shows it as can3), and the chassis
 #    frames card uses (DAS_lanes, DAS_carLog, ...) as "F,<id>,<hex>" lines into the FIFO FRAMES
-#  - DashKit firmware installs from CANLens on TCP 62402, token-checked, see ota()
+#  - DashKit firmware installs from CANLens on TCP 62402, token-checked and only while offroad, see ota()
 #  - every 10 min: delete road-camera video (keeping rlogs/qlogs) to hold LOW_FREE of the log drive free
 import contextlib
 import ctypes
@@ -25,6 +25,8 @@ import tty
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log
 from openpilot.common.hardware.hw import Paths
+from openpilot.common.params import Params
+from openpilot.common.swaglog import cloudlog
 from openpilot.system.loggerd.deleter import get_preserved_segments
 from openpilot.system.loggerd.uploader import listdir_by_creation
 
@@ -42,6 +44,9 @@ SLOT = 0x200000  # the DashKit's ota_0 / ota_1 size
 CHECK_WAIT = 180.0  # how long the DashKit may take to answer after the last chunk
 CHUNK = 512  # image bytes per "K" (firmware USB_CHUNK: half its USB buffer)
 BOOT_WAIT = 20.0  # after an install's restart: how long to wait for the DashKit's boot line, to relay it
+REQUEST_WAIT = 2.0  # for an install's whole request line: the reader waits on it
+IMAGE_WAIT = 60.0  # for the whole image
+LOCKOUT = 30.0  # no install after a wrong token, so one can't be guessed quickly
 GAPS = '/tmp/dashkitd_gaps.log'  # per minute: the longest wait between two reads of the port, to match the DashKit's USB drops
 # DashKit lines -> CanPilot's bus: what it receives on its bus 0 (chassis) is can3; what it sent ("E": its controllers
 # don't hear their own) on bus 0 / 1 is can131 / can132 (128 + bus, beside the comma's own 128-130). Its bus 1 (vehicle)
@@ -125,6 +130,30 @@ def put(w, data, until):
       pass
 
 
+def take(conn, n, until, line=False):
+  # up to n bytes by the deadline; with line, no further than the read that brings a newline
+  parts = []
+  while n > 0 and select.select([conn], [], [], max(0.0, until - time.monotonic()))[0]:
+    try:
+      b = conn.recv(n)
+    except OSError:
+      break
+    if not b:
+      break
+    parts.append(b)
+    n -= len(b)
+    if line and b'\n' in b:
+      break
+  return b''.join(parts)
+
+
+refused_t = -LOCKOUT  # when the reader last got a wrong token
+
+
+def onroad():
+  return not Params().get_bool("IsOffroad")
+
+
 def ota(conn, rfd):
   # one install, on the reader's own port fd; the 62401 stream waits meanwhile
   def say(text):
@@ -132,11 +161,19 @@ def ota(conn, rfd):
       conn.sendall(text.encode() + b'\n')
     except OSError:
       pass  # a client that left doesn't stop an install under way
+
+  global refused_t
   try:
-    conn.settimeout(2)  # the reader waits on this: a silent client can't hold it long
-    f = conn.makefile('rb')
-    head = f.readline(300).split()
-    if len(head) != 4 or head[0] != b'OTA':
+    conn.settimeout(30)
+    # these two never wait for the client, so it can't hold the reader
+    why = 'no installs while the car is on' if onroad() else \
+          f'wait {LOCKOUT:.0f} s after a wrong token' if time.monotonic() - refused_t < LOCKOUT else None
+    if why:
+      take(conn, 300, 0.0)  # what it already sent: closing with that unread can cost it the answer
+      return say(f'R {why}')
+    head, _, image = take(conn, 300, time.monotonic() + REQUEST_WAIT, line=True).partition(b'\n')
+    head = head.split()
+    if len(head) != 4 or head[0] != b'OTA' or not head[1].isdigit():
       return say('R not an install request')
     size, digest, token = int(head[1]), head[2].decode().lower(), head[3]
     try:
@@ -145,18 +182,21 @@ def ota(conn, rfd):
     except OSError:
       return say(f'R no install token on the comma ({TOKEN})')
     if not want or not hmac.compare_digest(token, want):
+      refused_t = time.monotonic()
+      cloudlog.warning(f"dashkitd: install with a wrong token from {conn.getpeername()}")
       return say('R wrong install token')
     if not 0 < size <= SLOT:
       return say(f'R the image must be 1 byte to {SLOT} bytes')
-    conn.settimeout(30)
     say('S')  # only now the image: a refusal above reaches a client that isn't still sending
-    image = f.read(size)
+    image += take(conn, size - len(image), time.monotonic() + IMAGE_WAIT)
     if len(image) != size:
       return say('R the image came in short')
     if hashlib.sha256(image).hexdigest() != digest:
       return say("R the image doesn't match its sha256")
     if image[0] != 0xE9:
       return say("R that isn't an ESP32 app image")
+    if onroad():
+      return say('R the car was switched on')
     open(PAUSE, 'w').close()
     w = None
     try:
@@ -199,6 +239,8 @@ def ota(conn, rfd):
           sent += n
           if sent == size or sent // 16384 != (sent - n) // 16384:
             say(f'B {sent} {size}')
+            if sent < size and onroad():
+              return say('O,error the car was switched on during the upload')
           if sent == size:
             say('W')
           until = time.monotonic() + (30 if sent < size else CHECK_WAIT)  # its check after the last chunk takes a while
