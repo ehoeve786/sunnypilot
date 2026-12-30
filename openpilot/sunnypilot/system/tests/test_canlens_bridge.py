@@ -183,8 +183,10 @@ class TestCanLensBridge(OpenpilotTestCase):
 
   def test_the_oldest_client_makes_room(self):
     self.start()
-    phones = [self.phone('can') for _ in range(canlens_bridge.MAX_CLIENTS + 1)]
-    self.first(phones[-1], 'can', b'x')
+    phones = []
+    for _ in range(canlens_bridge.MAX_CLIENTS + 1):
+      phones.append(self.phone('can'))
+      self.first(phones[-1], 'can', b'x')  # subscribed before the next one comes
     with self.assertRaises((ConnectionError, IndexError)):
       while True:
         phones[0].frame()
