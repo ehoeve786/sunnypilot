@@ -12,7 +12,7 @@ from opendbc.sunnypilot.car.tesla.coop_steering import CoopSteeringCarController
                                                        HAND_MAX_LEAD, RETURN_JERK, STEER_REST_TORQUE_MAX, get_lat_accel_from_steer, \
                                                        get_steer_from_lat_accel
 from opendbc.sunnypilot.car.tesla.early_release import RELEASE_MAX_TORQUE, RELEASE_MIN_TORQUE, OPEN_HAND_TIME_V, \
-                                                       EarlyRelease, get_release_torque
+                                                       RESTING_HAND_TIME_V, EarlyRelease, get_release_torque
 from opendbc.sunnypilot.car.tesla.hands_on_pause import HandsOnPause, RESUME_HANDS_OFF_TIME
 from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
 from openpilot.common.test import OpenpilotTestCase
@@ -212,6 +212,29 @@ class TestTeslaEarlyRelease(OpenpilotTestCase):
       assert self.pull(1.2, v_ego)[0]
       assert all(self.pull(0., v_ego, frames=frames - 1))
       assert not self.pull(0., v_ego)[0]
+
+  def test_waits_longer_for_a_resting_hand(self):
+    for v_ego, open_hand_time, resting_hand_time in ((PARKING_SPEED, OPEN_HAND_TIME_V[0], RESTING_HAND_TIME_V[0]), (10., 0.55, 1.15)):
+      for torque, wait in ((0.3, open_hand_time), (0.8, resting_hand_time)):
+        self.reset()
+        assert self.pull(3., v_ego, frames=20)[-1]
+        frames = round(wait / DT_CTRL)
+        assert all(self.pull(torque, v_ego, frames=frames - 1)), (v_ego, torque)
+        assert not any(self.pull(torque, v_ego, frames=2)[1:]), (v_ego, torque)
+
+  def test_light_hand_on_a_moving_wheel_keeps_it(self):
+    assert self.pull(3., PARKING_SPEED, frames=20)[-1]
+    assert all(self.pull(0.4, PARKING_SPEED, frames=500, rate=35.))
+
+  def test_open_hand_time_starts_over_with_each_pull(self):
+    frames = round(OPEN_HAND_TIME_V[0] / DT_CTRL)
+    for _ in range(2):
+      assert self.pull(3., PARKING_SPEED, frames=20)[-1]
+      assert all(self.pull(0., PARKING_SPEED, frames=frames - 1))
+      assert not self.pull(0., PARKING_SPEED)[0]
+    # also when only the EPS reports the pull
+    assert self.pull(0., PARKING_SPEED, hands_on_level=3)[0]
+    assert all(self.pull(0., PARKING_SPEED, frames=frames - 1))
 
   def test_hands_on_level_3_lets_go(self):
     assert self.pull(0., HIGHWAY_SPEED, hands_on_level=3)[0]
