@@ -74,6 +74,9 @@ def livestream(started: bool, params: Params, CP: car.CarParams) -> bool:
 def use_copyparty(started, params, CP: car.CarParams) -> bool:
   return bool(params.get_bool("EnableCopyparty"))
 
+def canlens_bridge(started: bool, params: Params, CP: car.CarParams) -> bool:
+  return params.get_bool("CanLensBridge")
+
 def sunnylink_ready_shim(started, params, CP: car.CarParams) -> bool:
   """Shim for sunnylink_ready to match the process manager signature."""
   return sunnylink_ready(params)
@@ -184,6 +187,8 @@ procs += [
 
   # DashKit USB link: openpilot state to DashPilot, the chassis bus to CanPilot, DashKit installs from CANLens
   PythonProcess("dashkitd", "openpilot.sunnypilot.dashkit.dashkitd", always_run, enabled=COMMA_HARDWARE),
+
+  PythonProcess("canlens_bridge", "openpilot.sunnypilot.system.canlens_bridge", canlens_bridge),
 
   PythonProcess("gps_fuser", "openpilot.sunnypilot.selfdrive.locationd.gps_fuser", only_onroad),
 ]

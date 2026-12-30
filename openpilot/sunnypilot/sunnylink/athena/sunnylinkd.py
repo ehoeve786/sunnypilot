@@ -57,6 +57,7 @@ params = Params()
 # Parameters that should never be remotely modified
 BLOCKED_PARAMS = {
   "AdbEnabled",
+  "CanLensBridge",  # Opens car data to the local network
   "CompletedSunnylinkConsentVersion",
   "CompletedTrainingVersion",
   "CompletedTrainingVersionSP",
