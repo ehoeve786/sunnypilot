@@ -19,13 +19,16 @@ import select
 import signal
 import socket
 import stat
+import subprocess
 import termios
 import time
 import tty
+from pathlib import Path
 
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log
 from openpilot.common.hardware.hw import Paths
+from openpilot.common.hardware.usb import read
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.time_helpers import MIN_DATE, system_time_valid
@@ -33,7 +36,8 @@ from openpilot.system.loggerd.deleter import get_preserved_segments
 from openpilot.system.loggerd.uploader import listdir_by_creation
 
 FRAMES = '/tmp/dashkit_f'  # opendbc's Tesla carstate_ext DASHKIT_FIFO reads it
-PORTS = '/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_*-if00'
+PORTS = '/sys/class/tty/ttyACM*'  # not /dev/serial/by-id: AGNOS has no udev to make those links
+USB_ID = ('303a', '1001')  # the ESP32's own USB serial port
 MIN_GAP = 0.25
 VIDEO = os.path.join(Paths.log_root(), '*', '[def]camera.hevc')
 LOW_FREE = 0.20
@@ -70,15 +74,24 @@ def paused():
     return False
 
 
-def find_port():  # once per connection: an install has to reach the board the reader is on
-  return min(glob.glob(PORTS), default='')
+def find_port():
+  for port in map(Path, sorted(glob.glob(PORTS))):
+    usb = port / 'device' / '..'
+    if (read(usb / 'idVendor'), read(usb / 'idProduct')) == USB_ID:
+      return f'/dev/{port.name}'
+  return ''
 
 
 def open_port(port, flags):
   # the DashKit's serial port, ready to use; OSError when it isn't there or goes away meanwhile
   # raw: no echo back to the DashKit, no line-at-a-time reads (TCSANOW: never waits on the port); no HUPCL, so closing the
   # port never drops DTR/RTS (the ESP32-S3's USB-serial resets only on RTS without DTR, but a close shouldn't even try)
-  fd = os.open(port, flags | os.O_NOCTTY)
+  flags |= os.O_NOCTTY
+  try:
+    fd = os.open(port, flags)
+  except PermissionError:  # without udev a new port is root's
+    subprocess.run(['sudo', '-n', 'chown', str(os.getuid()), port])
+    fd = os.open(port, flags)
   try:
     a = termios.tcgetattr(fd)
     tty.cfmakeraw(a)
@@ -90,7 +103,7 @@ def open_port(port, flags):
   return fd
 
 
-def boot_line(port, until):
+def boot_line(until):
   # The DashKit's boot line after an install's restart, or None. It logs to USB only while a host talks to it
   # ("L,1", or the comma status lines the sender's writes carry, paused during an install) and logs its boot line
   # again whenever one starts talking: "L,1" once a second until it comes.
@@ -99,7 +112,7 @@ def boot_line(port, until):
     while time.monotonic() < until:
       if fd is None:
         try:
-          fd = open_port(port, os.O_RDWR | os.O_NONBLOCK)
+          fd = open_port(find_port(), os.O_RDWR | os.O_NONBLOCK)  # a new number: the old one is still open
         except OSError:  # not back yet
           time.sleep(0.5)
           continue
@@ -227,7 +240,7 @@ def ota(conn, port, rfd):
         if not b:  # its USB port went away: it restarted
           if sent < size:
             return say(f'O,error the DashKit restarted during the upload ({sent} of {size} bytes)')
-          line = boot_line(port, time.monotonic() + BOOT_WAIT)  # its reset reason and slots, for the installer
+          line = boot_line(time.monotonic() + BOOT_WAIT)  # its reset reason and slots, for the installer
           if line:
             say('L ' + line)
           return say('O,restarted')
@@ -299,7 +312,7 @@ def reader():
   ask = None  # kept open for the once-a-second "L,1": no open and close each time
   while True:
     try:
-      port = find_port()
+      port = find_port()  # once per connection: an install has to reach the board the reader is on
       fd = open_port(port, os.O_RDONLY)
     except OSError:
       time.sleep(1.0)
