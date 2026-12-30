@@ -2,10 +2,13 @@ import multiprocessing
 import os
 import socket
 import struct
+import threading
 import time
 from unittest import mock
 
 import openpilot.cereal.messaging as messaging
+from openpilot.cereal.services import SERVICE_LIST
+from openpilot.common.hardware.hw import Paths
 from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.sunnypilot.system import canlens_bridge
@@ -51,8 +54,8 @@ class Phone:
 
 
 def free_ports():
-  socks = [socket.create_server(('', 0)) for _ in canlens_bridge.SERVICES]
-  ports = {s: sock.getsockname()[1] for s, sock in zip(canlens_bridge.SERVICES, socks, strict=True)}
+  socks = [socket.create_server(('', 0)) for _ in canlens_bridge.PORTS]
+  ports = {s: sock.getsockname()[1] for s, sock in zip(canlens_bridge.PORTS, socks, strict=True)}
   for sock in socks:
     sock.close()
   return ports
@@ -60,11 +63,11 @@ def free_ports():
 
 class TestCanLensBridge(OpenpilotTestCase):
   def setup_method(self):
-    self.pubs = {s: messaging.pub_sock(s) for s in canlens_bridge.SERVICES}
+    self.pubs = {s: messaging.pub_sock(s) for s in canlens_bridge.PORTS}
     self.ports = free_ports()
 
   def start(self):
-    with mock.patch.multiple(canlens_bridge, port=self.ports.get, BIND_RETRY=0.1):
+    with mock.patch.multiple(canlens_bridge, PORTS=self.ports, BIND_RETRY=0.1):
       proc = multiprocessing.Process(target=canlens_bridge.main)
       proc.start()
     self.addCleanup(proc.join)
@@ -76,7 +79,7 @@ class TestCanLensBridge(OpenpilotTestCase):
     return phone
 
   def readers(self, service):
-    with open(f"/dev/shm/msgq_{os.environ['OPENPILOT_PREFIX']}/{service}", 'rb') as f:
+    with open(f"{Paths.shm_path()}/msgq_{os.environ['OPENPILOT_PREFIX']}/{service}", 'rb') as f:
       return struct.unpack('Q', f.read(8))[0]
 
   def first(self, phone, service, tag):
@@ -92,8 +95,8 @@ class TestCanLensBridge(OpenpilotTestCase):
     phone.sock.settimeout(5)
     return phone.frame()[1]
 
-  def test_ports_are_the_ones_canlens_opens(self):
-    assert [canlens_bridge.port(s) for s in canlens_bridge.SERVICES] == [62300, 9041, 17667, 50420, 44328, 52879, 38747]
+  def test_the_services_exist(self):
+    assert canlens_bridge.PORTS.keys() <= SERVICE_LIST.keys()
 
   def test_every_service_arrives_unchanged_and_in_order(self):
     self.start()
@@ -109,6 +112,25 @@ class TestCanLensBridge(OpenpilotTestCase):
         if not dat.startswith(b'first'):
           got.append(dat)
       assert got == sent, service
+
+  def test_a_busy_service_is_not_held_up(self):
+    self.start()
+    phone = self.phone('can')
+    self.first(phone, 'can', b'x')
+    delays = []
+
+    def read():
+      while (dat := phone.frame()[1]) != b'end':
+        if not dat.startswith(b'x'):
+          delays.append(time.monotonic() - struct.unpack('d', dat)[0])
+    reader = threading.Thread(target=read)
+    reader.start()
+    for _ in range(150):
+      self.pubs['can'].send(struct.pack('d', time.monotonic()))
+      time.sleep(0.01)
+    self.pubs['can'].send(b'end')
+    reader.join()
+    assert len(delays) == 150 and sorted(delays)[75] < 0.1, delays
 
   def test_a_port_in_use_is_taken_once_it_is_free(self):
     other = socket.create_server(('', self.ports['can']))

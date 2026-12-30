@@ -1783,6 +1783,13 @@
               "title": "Enable SSH"
             },
             {
+              "key": "CanLensBridge",
+              "widget": "toggle",
+              "blocked": true,
+              "title": "CANLens Bridge",
+              "description": "Lets the CANLens app read this device over Wi-Fi. While this is on, anyone on the same network can read the car's data and this device's logs. Nothing can be sent to the car through it."
+            },
+            {
               "key": "JoystickDebugMode",
               "widget": "toggle",
               "title": "Joystick Debug Mode",
@@ -1967,13 +1974,6 @@
                   "equals": true
                 }
               ]
-            },
-            {
-              "key": "CanLensBridge",
-              "widget": "toggle",
-              "blocked": true,
-              "title": "CANLens Bridge",
-              "description": "Lets the CANLens app read this device over Wi-Fi. While this is on, anyone on the same network can read the car's data and this device's logs. Nothing can be sent to the car through it."
             },
             {
               "key": "QuickBootToggle",

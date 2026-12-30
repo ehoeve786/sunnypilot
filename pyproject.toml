@@ -42,7 +42,7 @@ dependencies = [
   "inputs",
 
   # sunnypilot
-  "pyzmq",  # sunnypilot/system/statsd, sunnypilot/sunnylink/statsd
+  "pyzmq",  # sunnypilot/system/statsd, sunnypilot/sunnylink/statsd, sunnypilot/system/canlens_bridge
 
   # these should be removed
   "setproctitle",
