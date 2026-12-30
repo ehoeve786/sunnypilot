@@ -68,12 +68,11 @@ class TestCanLensBridge(OpenpilotTestCase):
   def setup_method(self):
     self.pubs = {s: messaging.pub_sock(s) for s in canlens_bridge.PORTS}
     self.ports = free_ports()
-    lock = self.enterContext(tempfile.NamedTemporaryFile())
-    self.lock = lock.fileno()
-    self.enterContext(mock.patch.object(canlens_bridge, 'CAN_LOCK', lock.name))
+    self.lock = self.enterContext(tempfile.NamedTemporaryFile())
+    self.enterContext(mock.patch.object(canlens_bridge, 'CAN_LOCK', self.lock.name))
 
   def start(self):
-    with mock.patch.multiple(canlens_bridge, PORTS=self.ports, BIND_RETRY=0.1, SUBSCRIBE_WITHIN=1):
+    with mock.patch.multiple(canlens_bridge, PORTS=self.ports, BIND_RETRY=0.1, KEEP_BUSES=0.2, SUBSCRIBE_WITHIN=1):
       proc = multiprocessing.Process(target=canlens_bridge.main)
       proc.start()
     self.addCleanup(proc.join)
@@ -212,21 +211,25 @@ class TestCanLensBridge(OpenpilotTestCase):
     assert dat == kept
 
   def test_can_is_locked_only_while_it_is_read(self):
-    def locked():  # as pandad asks
-      time.sleep(0.2)
-      answer = fcntl.fcntl(self.lock, fcntl.F_GETLK, struct.pack('hhqqi4x', fcntl.F_WRLCK, os.SEEK_SET, 0, 0, 0))
-      return struct.unpack('hhqqi4x', answer)[0] != fcntl.F_UNLCK
+    def wait_for(locked):  # as pandad asks
+      until = time.monotonic() + 5
+      while True:
+        answer = fcntl.fcntl(self.lock, fcntl.F_GETLK, struct.pack('hhqqi4x', fcntl.F_WRLCK, os.SEEK_SET, 0, 0, 0))
+        if (struct.unpack('hhqqi4x', answer)[0] != fcntl.F_UNLCK) == locked:
+          return
+        assert time.monotonic() < until
+        time.sleep(0.02)
     proc = self.start()
-    self.phone('carState')
-    assert not locked()
+    self.first(self.phone('carState'), 'carState', b'x')
+    wait_for(False)
     phone = self.phone('can')
-    assert locked()
+    wait_for(True)
     phone.close()
-    assert not locked()
+    wait_for(False)
     self.phone('can')
-    assert locked()
+    wait_for(True)
     proc.kill()
-    assert not locked()
+    wait_for(False)
 
   def test_the_switch_starts_and_stops_it(self):
     params, proc, port = Params(), managed_processes['canlens_bridge'], self.ports['can']

@@ -169,9 +169,8 @@ void fill_panda_can_state(cereal::PandaState::PandaCanState::Builder &cs, const 
 // CANLens's bridge (canlens_bridge.py) locks this file while a phone reads the CAN buses. The lock ends with its process.
 static bool can_buses_wanted() {
   static const int fd = open("/dev/shm/canlens_can", O_RDWR | O_CREAT | O_CLOEXEC, 0664);
-  struct flock lock = {};
-  lock.l_type = F_WRLCK;
-  return fd >= 0 && fcntl(fd, F_GETLK, &lock) == 0 && lock.l_type != F_UNLCK;
+  struct flock lock = {.l_type = F_WRLCK};
+  return fcntl(fd, F_GETLK, &lock) == 0 && lock.l_type != F_UNLCK;
 }
 
 std::optional<bool> send_panda_states(PubMaster *pm, Panda *panda, bool is_onroad, bool spoofing_started, bool always_offroad) {
