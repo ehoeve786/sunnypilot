@@ -33,6 +33,9 @@ class FakePanda:
       raise TimeoutError("pandad is stuck")
 
   # HARDWARE
+  def get_device_type(self):
+    return "tizi"
+
   def reset_internal_panda(self):
     self.mode = "app"
 
