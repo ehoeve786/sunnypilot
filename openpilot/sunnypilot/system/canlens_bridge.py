@@ -111,7 +111,7 @@ class Service:
         self.clients.remove(client)
 
   def update(self, ready):
-    if self.server in ready:
+    if self.server is not None and self.server in ready:
       try:
         self.clients.append(Client(self.server.accept()[0]))
       except OSError:  # left already
