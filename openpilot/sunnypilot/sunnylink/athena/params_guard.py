@@ -23,6 +23,7 @@ BLOCKED_PARAMS = {
   "HasAcceptedTermsSP",
   "OnroadCycleRequested",      # Prevent remote cycle trigger
   "ParamsVersion",         # Device-managed version counter
+  "SunnylinkEnabled",  # Only on the device, after its consent page
 }
 
 

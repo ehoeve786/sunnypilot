@@ -32,6 +32,7 @@ class TestSunnylinkdMethods(OpenpilotTestCase):
       "GithubUsername": "attacker",
       "GithubSshKeys": "ssh-rsa attacker_key",
       "CanLensBridge": "1",
+      "SunnylinkEnabled": "1",
     }
 
     sunnylinkd.saveParams(blocked_params)
