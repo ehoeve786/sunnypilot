@@ -179,6 +179,7 @@ class WifiManager:
     self._connections: dict[str, str] = {}  # ssid -> connection path, updated via NM signals
     self._wifi_state: WifiState = WifiState()
     self._user_epoch: int = 0
+    self._user_connecting: bool = False
     self._ipv4_address: str = ""
     self._current_network_metered: MeteredType = MeteredType.UNKNOWN
     self._tethering_password: str = ""
@@ -325,6 +326,7 @@ class WifiManager:
   def _set_connecting(self, ssid: str | None):
     # Called by user action, or sequentially from state change handler
     self._user_epoch += 1
+    self._user_connecting = ssid is not None
     self._wifi_state = WifiState(ssid=ssid, status=ConnectStatus.DISCONNECTED if ssid is None else ConnectStatus.CONNECTING)
 
   def _enqueue_callbacks(self, cbs: list[Callable], *args):
@@ -471,7 +473,9 @@ class WifiManager:
       # Stale NEED_AUTH from a prior connection during network switching arrives with
       # prev_state=DISCONNECTED and must be ignored to avoid a false wrong-password callback.
       if self._wifi_state.ssid:
-        self._enqueue_callbacks(self._need_auth, self._wifi_state.ssid)
+        # wifi_watchdog lets NetworkManager try again by itself: don't ask for a password each time
+        if self._user_connecting:
+          self._enqueue_callbacks(self._need_auth, self._wifi_state.ssid)
         self._set_connecting(None)
 
     elif new_state in (NMDeviceState.NEED_AUTH, NMDeviceState.IP_CONFIG, NMDeviceState.IP_CHECK,

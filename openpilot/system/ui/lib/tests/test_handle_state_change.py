@@ -22,6 +22,7 @@ def _make_wm(mocker: Mocker, connections=None):
   wm._connections = dict(connections or {})
   wm._wifi_state = WifiState()
   wm._user_epoch = 0
+  wm._user_connecting = False
   wm._callback_queue = []
   wm._need_auth = []
   wm._activated = []
@@ -242,6 +243,23 @@ class TestNeedAuth(OpenpilotTestCase):
 
     wm.process_callbacks()
     cb.assert_called_once_with("BadPass")
+
+  def test_auto_connect_failed_no_callback(self, mocker):
+    """Only a connection the user started asks for a password: NM can fail to auto-connect again and again."""
+    wm = _make_wm(mocker, connections={"Hotspot": "/path/hs"})
+    wm._get_active_wifi_connection.return_value = ("/path/hs", {})
+    cb = mocker.MagicMock()
+    wm.add_callbacks(need_auth=cb)
+
+    fire(wm, NMDeviceState.PREPARE)
+    fire(wm, NMDeviceState.CONFIG)
+    assert wm._wifi_state == WifiState(ssid="Hotspot", status=ConnectStatus.CONNECTING)
+    fire(wm, NMDeviceState.NEED_AUTH, prev_state=NMDeviceState.CONFIG,
+         reason=NMDeviceStateReason.SUPPLICANT_DISCONNECT)
+    assert wm._wifi_state == WifiState()
+
+    wm.process_callbacks()
+    cb.assert_not_called()
 
   def test_no_ssid_no_callback(self, mocker):
     """If ssid is None when NEED_AUTH fires, no callback enqueued."""
