@@ -96,26 +96,78 @@ class TestDashKitInstalls(OpenpilotTestCase):
 class TestDashKitPort(OpenpilotTestCase):
   def setup_method(self):
     self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
-    self.enterContext(mock.patch.object(dashkitd, 'PORTS', str(self.tmp / 'dashkit_*')))
+    self.enterContext(mock.patch.object(dashkitd, 'PORTS', str(self.tmp / 'class' / 'ttyACM*')))
+
+  def plug(self, n, usb_id=dashkitd.USB_ID):
+    """A USB serial port in sysfs, laid out as the kernel does."""
+    usb = self.tmp / 'devices' / f'1-{n}'
+    tty = usb / f'1-{n}:1.0' / 'tty' / f'ttyACM{n}'
+    tty.mkdir(parents=True)
+    (tty / 'device').symlink_to('../..')
+    for name, value in zip(('idVendor', 'idProduct'), usb_id, strict=True):
+      (usb / name).write_text(value + '\n')
+    link = self.tmp / 'class' / f'ttyACM{n}'
+    link.parent.mkdir(exist_ok=True)
+    link.symlink_to(tty)
+    return link
+
+  def open_pty(self):
+    master, slave = pty.openpty()
+    self.addCleanup(os.close, master)
+    self.addCleanup(os.close, slave)
+    return master, os.ttyname(slave)
 
   def test_no_dashkit(self):
+    self.plug(0, ('2341', '0043'))
+    self.plug(1, ('303a', '4001'))
+    assert dashkitd.find_port() == ''
     with self.assertRaises(OSError):
-      dashkitd.open_port(dashkitd.find_port(), os.O_RDONLY)
+      dashkitd.open_port('', os.O_RDONLY)
 
-  def test_any_dashkit(self):
-    master, slave = pty.openpty()
-    (self.tmp / 'dashkit_1').symlink_to(os.ttyname(slave))
-    port = dashkitd.open_port(dashkitd.find_port(), os.O_WRONLY | os.O_NONBLOCK)
+  def test_replug_changes_the_number(self):
+    self.plug(0, ('2341', '0043'))
+    dashkit = self.plug(1)
+    assert dashkitd.find_port() == '/dev/ttyACM1'
+    dashkit.unlink()
+    assert dashkitd.find_port() == ''
+    self.plug(2)
+    assert dashkitd.find_port() == '/dev/ttyACM2'
+
+  def test_open(self):
+    master, name = self.open_pty()
+    port = dashkitd.open_port(name, os.O_WRONLY | os.O_NONBLOCK)
+    self.addCleanup(os.close, port)
     os.write(port, b'L,1\n')
     assert os.read(master, 100) == b'L,1\n'
-    for fd in (master, slave, port):
-      os.close(fd)
+
+  def test_a_root_only_port(self, mocker):
+    _, name = self.open_pty()
+    real_open, owned = os.open, []
+
+    def root_only(path, flags):
+      if not owned:
+        raise PermissionError
+      return real_open(path, flags)
+    mocker.patch.object(dashkitd.os, 'open', root_only)
+    run = mocker.patch.object(dashkitd.subprocess, 'run')
+    with self.assertRaises(OSError):  # no sudo here: the callers try again
+      dashkitd.open_port(name, os.O_RDONLY)
+    run.side_effect = lambda *_, **__: owned.append(True)
+    os.close(dashkitd.open_port(name, os.O_RDONLY))
+    assert run.call_args.args[0] == ['sudo', '-n', 'chown', str(os.getuid()), name]
+
+  def test_boot_line_after_a_restart_on_a_new_number(self, mocker):
+    master, name = self.open_pty()
+    mocker.patch.object(dashkitd, 'find_port', side_effect=['', name])
+    os.write(master, b'G,1,boot: reset=3\n')
+    assert dashkitd.boot_line(time.monotonic() + 5) == '1,boot: reset=3'
 
   def test_a_port_that_cannot_be_set_up(self):
-    (self.tmp / 'dashkit_1').touch()  # termios.error, as when the DashKit drops off right after the open
+    port = self.tmp / 'port'
+    port.touch()  # termios.error, as when the DashKit drops off right after the open
     before = glob.glob('/proc/self/fd/*')
     with self.assertRaises(OSError):
-      dashkitd.open_port(dashkitd.find_port(), os.O_RDONLY)
+      dashkitd.open_port(str(port), os.O_RDONLY)
     assert len(glob.glob('/proc/self/fd/*')) == len(before)
 
 
