@@ -1,79 +1,157 @@
 #!/usr/bin/env python3
-# Publishes the services CANLens reads over ZeroMQ. It only sends, and reads a service only while someone is subscribed.
+# Publishes the services CANLens reads the way cereal's old ZeroMQ bridge did. It only sends, and reads a service only
+# while someone is subscribed. ZMTP 3.0 on plain sockets: libzmq keeps whatever a client sends it, without a limit.
+import errno
 import os
-import signal
+import re
+import select
+import socket
+import struct
 import time
-
-import zmq
 
 import openpilot.cereal.messaging as messaging
 from openpilot.common.realtime import set_core_affinity
 from openpilot.common.swaglog import cloudlog
 
-# the ports cereal's old bridge used (a hash of the name)
+# the old bridge's ports (a hash of the name)
 PORTS = {'can': 62300, 'carState': 9041, 'deviceState': 17667, 'pandaStates': 50420, 'managerState': 44328, 'logMessage': 52879,
          'errorLogMessage': 38747}
 BIND_RETRY = 5.0
-SOCKET_OPTIONS = {
-  zmq.LINGER: 0,  # stop at once, whatever is still queued
-  zmq.MAXMSGSIZE: 1024,  # clients only send their handshake and subscriptions
-  zmq.TCP_MAXRT: 30_000,  # ms until a phone that left is dropped, along with its queue
-  zmq.TCP_KEEPALIVE: 1,  # the same on a service with nothing to send
-  zmq.TCP_KEEPALIVE_IDLE: 30,
-  zmq.TCP_KEEPALIVE_INTVL: 10,
-}
+MAX_CLIENTS = 4  # per service. One more takes the place of the oldest, so a phone that reconnects always gets in
+MAX_QUEUE = 2 * 1024 * 1024  # bytes waiting for a client before it's dropped
+GONE_AFTER = 30  # s without an answer before a client is dropped
+
+GREETING = b'\xff' + bytes(8) + b'\x7f\x03\x00' + b'NULL'.ljust(20, b'\0') + bytes(32)
+READY = b'\x05READY\x0bSocket-Type\x00\x00\x00\x03PUB'
+HELLO = GREETING + bytes([4, len(READY)]) + READY
+SUBSCRIBE, UNSUBSCRIBE = b'\x01', b'\x00'  # to everything: services have no topics
+
+# log records that can hold upload addresses and their keys
+PRIVATE = re.compile(rb'"level(num)?": ("DEBUG"|10\b)|"filename": "athenad\.py"|://|url: /')
 
 
-def bind(ctx, port):
-  pub = ctx.socket(zmq.XPUB)
-  try:
-    for option, value in SOCKET_OPTIONS.items():
-      pub.setsockopt(option, value)
-    pub.bind(f'tcp://*:{port}')
-    return pub
-  except zmq.ZMQError:
-    pub.close()
+def listen(port):
+  server = socket.create_server(('', port))
+  server.setblocking(False)
+  server.setsockopt(socket.IPPROTO_IP, socket.IP_TTL, 1)  # same network only: nothing gets past a router, the modem's included
+  server.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+  server.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, GONE_AFTER)
+  server.setsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT, GONE_AFTER * 1000)
+  return server
+
+
+class Client:
+  def __init__(self, sock):
+    sock.setblocking(False)
+    self.sock = sock
+    self.received = b''
+    self.queue = bytearray(HELLO)
+    self.greeted = self.subscribed = False
+
+  def read(self):
+    data = self.sock.recv(1024)
+    if not data:
+      raise ConnectionError("closed")
+    self.received += data
+    if not self.greeted:
+      if len(self.received) < len(GREETING):
+        return
+      if self.received[0] != 0xff or self.received[10] < 3:
+        raise ConnectionError("not a ZMTP 3 client")
+      self.received = self.received[len(GREETING):]
+      self.greeted = True
+    while len(self.received) >= 2 and len(self.received) >= 2 + self.received[1]:
+      flags, body = self.received[0], self.received[2:2 + self.received[1]]
+      self.received = self.received[2 + len(body):]
+      if flags == 0 and body in (SUBSCRIBE, UNSUBSCRIBE):
+        self.subscribed = body == SUBSCRIBE
+      elif flags != 4:  # a command: its READY
+        raise ConnectionError("not a subscriber")
+
+  def send(self, dat):
+    if len(self.queue) > MAX_QUEUE:
+      raise ConnectionError("too slow")
+    self.queue += struct.pack('>BB', 0, len(dat)) if len(dat) < 256 else struct.pack('>BQ', 2, len(dat))
+    self.queue += dat
+
+  def flush(self):
+    if self.queue:
+      try:
+        del self.queue[:self.sock.send(self.queue)]
+      except BlockingIOError:
+        pass
+
+
+class Service:
+  def __init__(self, name, port):
+    self.name, self.port = name, port
+    self.server = None
+    self.sub = None
+    self.active = False
+    self.clients = []
+
+  def bind(self):
+    try:
+      self.server = listen(self.port)
+    except OSError as e:  # another bridge, or an outgoing connection
+      return e
     return None
+
+  def each(self, act, clients=None):
+    for client in list(self.clients if clients is None else clients):
+      try:
+        act(client)
+      except BlockingIOError:
+        pass
+      except OSError:  # gone, or not one of ours
+        client.sock.close()
+        self.clients.remove(client)
+
+  def update(self, ready):
+    if self.server in ready:
+      try:
+        self.clients.append(Client(self.server.accept()[0]))
+      except OSError:  # left already
+        pass
+      if len(self.clients) > MAX_CLIENTS:
+        self.clients.pop(0).sock.close()
+    self.each(Client.read, [c for c in self.clients if c.sock in ready])
+
+    subscribed = any(c.subscribed for c in self.clients)
+    if subscribed and not self.active:
+      if self.sub is None:  # kept once opened: msgq never frees a reader's slot, and evicts every reader when they run out
+        self.sub = messaging.sub_sock(self.name)
+      while self.sub.receive(non_blocking=True) is not None:  # what came while nobody was subscribed
+        pass
+    self.active = subscribed
+    if self.active:
+      for dat in messaging.drain_sock_raw(self.sub):
+        if self.name in ('logMessage', 'errorLogMessage') and PRIVATE.search(dat):
+          continue
+        self.each(lambda c, dat=dat: c.send(dat), [c for c in self.clients if c.subscribed])
+    self.each(Client.flush)
 
 
 def main():
   os.nice(10)
   set_core_affinity([0, 1, 2, 3])
-  # msgq signals its readers at every message, and pyzmq's poll starts its timeout over at every signal
-  signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR2})
-  ctx, poller = zmq.Context(), zmq.Poller()
-  services, subs, active = {}, {}, {}  # socket: service, service: msgq reader, socket: reader while someone is subscribed
-  warned, next_bind = [], 0.0
+  services = [Service(name, port) for name, port in PORTS.items()]
+  warned, next_bind = {}, 0.0
 
   while True:
-    # a port can be taken, by another bridge or by an outgoing connection: keep trying, the others work meanwhile
-    if len(services) < len(PORTS) and time.monotonic() >= next_bind:
+    if time.monotonic() >= next_bind:  # the others work meanwhile
       next_bind = time.monotonic() + BIND_RETRY
-      for service in PORTS.keys() - services.values():
-        if (pub := bind(ctx, PORTS[service])) is not None:
-          services[pub] = service
-          poller.register(pub, zmq.POLLIN)
-      missing = sorted(PORTS.keys() - services.values())
-      if missing and missing != warned:
-        cloudlog.warning(f"canlens_bridge: ports in use for {missing}, trying again")
-        warned = missing
+      failed = {s.name: errno.errorcode.get(e.errno, str(e)) for s in services if s.server is None and (e := s.bind())}
+      if failed and failed != warned:
+        cloudlog.warning(f"canlens_bridge: can't open {failed}, trying again")
+      warned = failed
 
-    for pub, _ in poller.poll(10 if active else 1000):
-      # one flag, then the topic. Services have no topics, so anything longer isn't a subscriber of ours.
-      request = pub.recv()
-      if request == b'\x01':  # the first subscriber came
-        service = services[pub]
-        # Kept once opened: msgq never frees a reader's slot, and evicts every reader when they run out.
-        if service not in subs:
-          subs[service] = messaging.sub_sock(service)
-        while subs[service].receive(non_blocking=True) is not None:  # what came while nobody was subscribed
-          pass
-        active[pub] = subs[service]
-      elif request == b'\x00':  # the last one left
-        active.pop(pub, None)
-    for pub, sub in active.items():
-      for dat in messaging.drain_sock_raw(sub):
-        pub.send(dat, zmq.NOBLOCK)
+    socks = [s.server for s in services if s.server] + [c.sock for s in services for c in s.clients]
+    busy = any(s.clients for s in services)
+    ready = set(select.select(socks, [], [], 0 if busy else 1)[0])
+    for service in services:
+      service.update(ready)
+    time.sleep(0.01)  # also what a client that keeps sending gets
 
 
 if __name__ == '__main__':

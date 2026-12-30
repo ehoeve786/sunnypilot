@@ -7,6 +7,7 @@ import time
 from unittest import mock
 
 import openpilot.cereal.messaging as messaging
+from opendbc.car.structs import car
 from openpilot.cereal.services import SERVICE_LIST
 from openpilot.common.hardware.hw import Paths
 from openpilot.common.params import Params
@@ -121,7 +122,7 @@ class TestCanLensBridge(OpenpilotTestCase):
 
     def read():
       while (dat := phone.frame()[1]) != b'end':
-        if not dat.startswith(b'x'):
+        if len(dat) == 8:
           delays.append(time.monotonic() - struct.unpack('d', dat)[0])
     reader = threading.Thread(target=read)
     reader.start()
@@ -155,35 +156,61 @@ class TestCanLensBridge(OpenpilotTestCase):
     phone = self.phone('can')
     self.first(phone, 'can', b'x')
     self.phone('can').close()
-    self.phone('can', request=b'nonsense')
-    self.phone('can', request=SUBSCRIBE + b'topic').send(UNSUBSCRIBE + b'topic')
-    time.sleep(0.3)
+    for request in (b'nonsense', SUBSCRIBE + b'topic'):
+      assert self.phone('can', request=request).sock.recv(1) == b''  # hung up on
+    flood = self.phone('can')
+    with self.assertRaises(OSError):
+      for _ in range(1000):
+        flood.sock.sendall(b'\x02' + bytes(65_536))
     self.pubs['can'].send(b'last')
     while phone.frame()[1] != b'last':
       pass
 
+  def test_the_oldest_client_makes_room(self):
+    self.start()
+    phones = [self.phone('can') for _ in range(canlens_bridge.MAX_CLIENTS + 1)]
+    self.first(phones[-1], 'can', b'x')
+    with self.assertRaises((ConnectionError, IndexError)):
+      while True:
+        phones[0].frame()
+
+  def test_log_records_that_can_hold_upload_keys_stay_here(self):
+    self.start()
+    phone = self.phone('logMessage')
+    self.first(phone, 'logMessage', b'x')
+    kept = b'{"msg": "started", "level": "INFO", "levelnum": 20, "filename": "manager.py"}'
+    for record in (b'{"msg": "upload_url v1.4 https://a/b?sig=c", "level": "DEBUG", "levelnum": 10, "filename": "uploader.py"}',
+                   b'{"msg": "debug", "levelnum": 10}',
+                   b'{"msg": "call_method", "level": "INFO", "levelnum": 20, "filename": "athenad.py"}',
+                   b'{"msg": "Max retries exceeded with url: /b?sig=c", "level": "ERROR", "levelnum": 40, "filename": "uploader.py"}', kept):
+      self.pubs['logMessage'].send(record)
+    while (dat := phone.frame()[1]).startswith(b'x'):
+      pass
+    assert dat == kept
+
   def test_the_switch_starts_and_stops_it(self):
-    params, proc = Params(), managed_processes['canlens_bridge']
+    params, proc, port = Params(), managed_processes['canlens_bridge'], self.ports['can']
     self.addCleanup(proc.stop)
-    ensure_running([proc], False, params, None)
-    assert proc.proc is None  # off by default
+    self.enterContext(mock.patch.object(canlens_bridge, 'PORTS', self.ports))
 
+    def running(started):
+      ensure_running({proc.name: proc}.values(), started, params, car.CarParams())
+      return proc.proc is not None and proc.proc.is_alive() and not proc.shutting_down
+    assert not running(False)  # off by default
     params.put_bool("CanLensBridge", True, block=True)
-    for started in (False, True):
-      ensure_running([proc], started, params, None)
-      assert proc.proc.is_alive()
+    assert running(False) and running(True)
 
-    stuck = Phone(62300)  # never reads: more waits for it than the sockets hold
+    stuck = Phone(port)  # never reads: more waits for it than the sockets hold
     self.addCleanup(stuck.close)
     self.first(stuck, 'can', b'x')
-    for _ in range(300):
+    for _ in range(100):
       self.pubs['can'].send(bytes(60_000))
       time.sleep(0.002)
 
     params.put_bool("CanLensBridge", False, block=True)
-    ensure_running([proc], True, params, None)
+    assert not running(True)
     t = time.monotonic()
     proc.stop()
     assert time.monotonic() - t < 2
     with self.assertRaises(ConnectionRefusedError):
-      socket.create_connection(('127.0.0.1', 62300), timeout=5)
+      socket.create_connection(('127.0.0.1', port), timeout=5)
