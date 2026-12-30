@@ -29,6 +29,9 @@ class TestTeslaCoopSteering(OpenpilotTestCase):
   def setup_method(self):
     self.VM = VehicleModel(get_safety_CP())
     self.CP_SP = structs.CarParamsSP(flags=TeslaFlagsSP.COOP_STEERING.value)
+    self.reset()
+
+  def reset(self):
     self.coop = CoopSteeringCarController()
     self.angle = 0.
 
@@ -49,7 +52,7 @@ class TestTeslaCoopSteering(OpenpilotTestCase):
 
   def test_hand_leads_against_the_planned_path(self):
     for v_ego in (PARKING_SPEED, HIGHWAY_SPEED):
-      self.setup_method()
+      self.reset()
       self.steer(0., v_ego, 1.)
       limit = get_steer_from_lat_accel(0.3, v_ego, self.VM)
       # the plan steers the other way and has no say
@@ -69,7 +72,7 @@ class TestTeslaCoopSteering(OpenpilotTestCase):
 
   def test_steady_pull_settles_in_a_curve_at_speed(self):
     for torque in (1.2, 1.5, 2.):
-      self.setup_method()
+      self.reset()
       self.steer(torque, HIGHWAY_SPEED, 10.)
       assert abs(get_lat_accel_from_steer(self.angle, HIGHWAY_SPEED, self.VM) - (torque - HAND_MIN_TORQUE)) < 0.1
 
@@ -93,13 +96,13 @@ class TestTeslaCoopSteering(OpenpilotTestCase):
   def test_plan_above_the_limit_is_reported_with_a_light_hand(self):
     limit = get_max_angle_vm(HIGHWAY_SPEED, self.VM, CarControllerParams)
     for torque in (0., 0.8, -0.8):
-      self.setup_method()
+      self.reset()
       self.steer(torque, HIGHWAY_SPEED, 5., planned_angle=2 * limit)
       assert self.coop.planned_angle_applied < limit + 0.1
 
   def test_pull_sets_the_steering_rate(self):
     def turned(torque):
-      self.setup_method()
+      self.reset()
       return self.steer(torque, HIGHWAY_SPEED, 0.5)[-1]
     assert turned(HAND_MIN_TORQUE) == 0.
     assert 0. < turned(0.8) < turned(1.1) < turned(1.4)
@@ -159,6 +162,9 @@ class TestTeslaRestTorqueLearner(OpenpilotTestCase):
 class TestTeslaEarlyRelease(OpenpilotTestCase):
   def setup_method(self):
     self.VM = VehicleModel(get_safety_CP())
+    self.reset()
+
+  def reset(self):
     self.release = EarlyRelease(self.VM)
 
   def pull(self, torque, v_ego, frames=1, angle=0., rate=0., hands_on_level=0, lat_requested=True):
@@ -168,7 +174,7 @@ class TestTeslaEarlyRelease(OpenpilotTestCase):
   def test_lets_go_before_the_eps_drops_out(self):
     for v_ego in (0., PARKING_SPEED, 10., HIGHWAY_SPEED):
       for nm_per_s in (4., 10., 40., 200.):
-        self.setup_method()
+        self.reset()
         torques = [min(nm_per_s * i * DT_CTRL, 4.) for i in range(200)]
         released = next(i for i, torque in enumerate(torques) if self.pull(torque, v_ego)[0])
         eps_drops = next(i for i in range(len(torques)) if sum(torques[max(i + 1 - EPS_TORQUE_FRAMES, 0):i + 1]) / EPS_TORQUE_FRAMES > EPS_DROP_TORQUE)
@@ -176,7 +182,7 @@ class TestTeslaEarlyRelease(OpenpilotTestCase):
 
   def test_light_pull_is_not_let_go(self):
     for v_ego, torque in ((PARKING_SPEED, RELEASE_MIN_TORQUE), (HIGHWAY_SPEED, RELEASE_MAX_TORQUE)):
-      self.setup_method()
+      self.reset()
       assert not any(self.pull(torque - 0.05, v_ego, frames=500, angle=1.))
 
   def test_release_torque_follows_the_curve(self):
@@ -195,7 +201,7 @@ class TestTeslaEarlyRelease(OpenpilotTestCase):
 
   def test_takes_back_from_an_open_hand(self):
     for v_ego, open_hand_time in zip((PARKING_SPEED, HIGHWAY_SPEED), OPEN_HAND_TIME_V, strict=True):
-      self.setup_method()
+      self.reset()
       frames = round(open_hand_time / DT_CTRL)
       assert self.pull(3., v_ego, frames=20)[-1]
       # still holding, or holding a moving wheel
