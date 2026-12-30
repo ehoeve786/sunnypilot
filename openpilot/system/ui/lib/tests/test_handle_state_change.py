@@ -22,6 +22,7 @@ def _make_wm(mocker: Mocker, connections=None):
   wm._connections = dict(connections or {})
   wm._wifi_state = WifiState()
   wm._user_epoch = 0
+  wm._user_ssid = None
   wm._callback_queue = []
   wm._need_auth = []
   wm._activated = []
@@ -242,6 +243,41 @@ class TestNeedAuth(OpenpilotTestCase):
 
     wm.process_callbacks()
     cb.assert_called_once_with("BadPass")
+
+  def _fail_auto_connect(self, wm):
+    fire(wm, NMDeviceState.PREPARE)
+    fire(wm, NMDeviceState.CONFIG)
+    assert wm._wifi_state == WifiState(ssid="Hotspot", status=ConnectStatus.CONNECTING)
+    fire(wm, NMDeviceState.NEED_AUTH, prev_state=NMDeviceState.CONFIG,
+         reason=NMDeviceStateReason.SUPPLICANT_DISCONNECT)
+    assert wm._wifi_state == WifiState()
+    fire(wm, NMDeviceState.FAILED, prev_state=NMDeviceState.NEED_AUTH, reason=NMDeviceStateReason.NO_SECRETS)
+    fire(wm, NMDeviceState.DISCONNECTED, prev_state=NMDeviceState.FAILED)
+
+  def test_asks_once_per_user_connection(self, mocker):
+    """NM can fail to auto-connect again and again: only a connection the user started asks for a password."""
+    wm = _make_wm(mocker, connections={"Hotspot": "/path/hs"})
+    wm._get_active_wifi_connection.return_value = ("/path/hs", {})
+    cb = mocker.MagicMock()
+    wm.add_callbacks(need_auth=cb)
+
+    self._fail_auto_connect(wm)
+    assert len(wm._callback_queue) == 0
+
+    wm._set_connecting("Hotspot")
+    # the old connection to it is removed before the new one is known
+    fire(wm, NMDeviceState.DISCONNECTED, reason=NMDeviceStateReason.UNKNOWN)
+    self._fail_auto_connect(wm)
+    self._fail_auto_connect(wm)
+    wm.process_callbacks()
+    cb.assert_called_once_with("Hotspot")
+
+    wm._set_connecting("Hotspot")
+    fire_wpa_connect(wm)
+    fire(wm, NMDeviceState.DISCONNECTED, reason=NMDeviceStateReason.SSID_NOT_FOUND)
+    wm.process_callbacks()
+    self._fail_auto_connect(wm)
+    assert len(wm._callback_queue) == 0
 
   def test_no_ssid_no_callback(self, mocker):
     """If ssid is None when NEED_AUTH fires, no callback enqueued."""

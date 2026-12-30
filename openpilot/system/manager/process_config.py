@@ -199,6 +199,8 @@ procs += [
 
   PythonProcess("canlens_bridge", "openpilot.sunnypilot.system.canlens_bridge", canlens_bridge),
 
+  PythonProcess("wifi_watchdog", "openpilot.sunnypilot.system.wifi_watchdog", always_run, enabled=COMMA_HARDWARE),
+
   PythonProcess("gps_fuser", "openpilot.sunnypilot.selfdrive.locationd.gps_fuser", only_onroad),
 
   PythonProcess("bluetooth_manager", "openpilot.sunnypilot.system.ble.bluetooth_manager", bluetooth_ready, enabled=not PC),
