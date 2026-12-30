@@ -1,7 +1,9 @@
+import fcntl
 import multiprocessing
 import os
 import socket
 import struct
+import tempfile
 import threading
 import time
 from unittest import mock
@@ -66,13 +68,16 @@ class TestCanLensBridge(OpenpilotTestCase):
   def setup_method(self):
     self.pubs = {s: messaging.pub_sock(s) for s in canlens_bridge.PORTS}
     self.ports = free_ports()
+    self.lock = self.enterContext(tempfile.NamedTemporaryFile())
+    self.enterContext(mock.patch.object(canlens_bridge, 'CAN_LOCK', self.lock.name))
 
   def start(self):
-    with mock.patch.multiple(canlens_bridge, PORTS=self.ports, BIND_RETRY=0.1, SUBSCRIBE_WITHIN=1):
+    with mock.patch.multiple(canlens_bridge, PORTS=self.ports, BIND_RETRY=0.1, KEEP_BUSES=0.2, SUBSCRIBE_WITHIN=1):
       proc = multiprocessing.Process(target=canlens_bridge.main)
       proc.start()
     self.addCleanup(proc.join)
     self.addCleanup(proc.kill)
+    return proc
 
   def phone(self, service, **kwargs):
     phone = Phone(self.ports[service], **kwargs)
@@ -204,6 +209,27 @@ class TestCanLensBridge(OpenpilotTestCase):
     while (dat := phone.frame()[1]).startswith(b'x'):
       pass
     assert dat == kept
+
+  def test_can_is_locked_only_while_it_is_read(self):
+    def wait_for(locked):  # as pandad asks
+      until = time.monotonic() + 5
+      while True:
+        answer = fcntl.fcntl(self.lock, fcntl.F_GETLK, struct.pack('hhqqi4x', fcntl.F_WRLCK, os.SEEK_SET, 0, 0, 0))
+        if (struct.unpack('hhqqi4x', answer)[0] != fcntl.F_UNLCK) == locked:
+          return
+        assert time.monotonic() < until
+        time.sleep(0.02)
+    proc = self.start()
+    self.first(self.phone('carState'), 'carState', b'x')
+    wait_for(False)
+    phone = self.phone('can')
+    wait_for(True)
+    phone.close()
+    wait_for(False)
+    self.phone('can')
+    wait_for(True)
+    proc.kill()
+    wait_for(False)
 
   def test_the_switch_starts_and_stops_it(self):
     params, proc, port = Params(), managed_processes['canlens_bridge'], self.ports['can']

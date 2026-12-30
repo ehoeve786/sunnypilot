@@ -4,6 +4,7 @@
 #include <bitset>
 #include <cassert>
 #include <cerrno>
+#include <fcntl.h>
 #include <memory>
 #include <thread>
 #include <utility>
@@ -165,6 +166,13 @@ void fill_panda_can_state(cereal::PandaState::PandaCanState::Builder &cs, const 
   cs.setCanCoreResetCnt(can_health.can_core_reset_cnt);
 }
 
+// CANLens's bridge (canlens_bridge.py) locks this file while a phone reads the CAN buses. The lock ends with its process.
+static bool can_buses_wanted() {
+  static const int fd = open("/dev/shm/canlens_can", O_RDWR | O_CREAT | O_CLOEXEC, 0664);
+  struct flock lock = {.l_type = F_WRLCK};
+  return fcntl(fd, F_GETLK, &lock) == 0 && lock.l_type != F_UNLCK;
+}
+
 std::optional<bool> send_panda_states(PubMaster *pm, Panda *panda, bool is_onroad, bool spoofing_started, bool always_offroad) {
   // build msg
   MessageBuilder msg;
@@ -198,7 +206,7 @@ std::optional<bool> send_panda_states(PubMaster *pm, Panda *panda, bool is_onroa
     panda->set_safety_model(cereal::CarParams::SafetyModel::NO_OUTPUT);
   }
 
-  bool power_save_desired = !ignition_local;
+  bool power_save_desired = !ignition_local && !can_buses_wanted();  // power saving turns off all buses but the main one
   if (((health.flags_pkt & HEALTH_FLAG_POWER_SAVE_ENABLED) != 0U) != power_save_desired) {
     panda->set_power_saving(power_save_desired);
   }

@@ -50,7 +50,8 @@ class DeveloperLayoutSP(DeveloperLayout):
 
     self.canlens_bridge_toggle = toggle_item_sp(tr("CANLens Bridge"),
                                                 tr("Lets the CANLens app read this device over Wi-Fi. While this is on, anyone on the same network can read " +
-                                                   "the car's data and this device's logs. Nothing can be sent to the car through it."), param="CanLensBridge")
+                                                   "the car's data and this device's logs. Nothing can be sent to the car through it. With the car " +
+                                                   "parked, all of its buses stay on while the app is connected."), param="CanLensBridge")
 
     self.prebuilt_toggle = toggle_item_sp(tr("Quickboot Mode"), "", param="QuickBootToggle", callback=self._on_prebuilt_toggled)
 

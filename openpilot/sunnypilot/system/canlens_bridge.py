@@ -2,6 +2,7 @@
 # Publishes the services CANLens reads the way cereal's old ZeroMQ bridge did. It only sends, and reads a service only
 # while someone is subscribed. ZMTP 3.0 on plain sockets: libzmq keeps whatever a client sends it, without a limit.
 import errno
+import fcntl
 import os
 import re
 import select
@@ -16,6 +17,8 @@ from openpilot.common.swaglog import cloudlog
 # the old bridge's ports (a hash of the name)
 PORTS = {'can': 62300, 'carState': 9041, 'deviceState': 17667, 'pandaStates': 50420, 'managerState': 44328, 'logMessage': 52879,
          'errorLogMessage': 38747}
+CAN_LOCK = '/dev/shm/canlens_can'  # pandad keeps every CAN bus on while this is locked, parked too
+KEEP_BUSES = 10.0  # s after the last phone left: one that lost the connection is back by then
 BIND_RETRY = 5.0
 MAX_CLIENTS = 4  # per service. One more takes the place of the oldest, so a phone that reconnects always gets in
 SUBSCRIBE_WITHIN = 5  # s for a client to subscribe
@@ -142,6 +145,7 @@ def main():
   set_core_affinity([0, 1, 2, 3])
   services = [Service(name, port) for name, port in PORTS.items()]
   warned, next_bind = {}, 0.0
+  lock, locked_until = open(CAN_LOCK, 'a+'), 0.0
 
   while True:
     if time.monotonic() >= next_bind:  # the others work meanwhile
@@ -156,6 +160,9 @@ def main():
     ready = set(select.select(socks, [], [], 0 if busy else 1)[0])
     for service in services:
       service.update(ready)
+    if any(s.active for s in services if s.name == 'can'):
+      locked_until = time.monotonic() + KEEP_BUSES
+    fcntl.lockf(lock, fcntl.LOCK_SH if time.monotonic() < locked_until else fcntl.LOCK_UN)
     time.sleep(0.01)  # also what a client that keeps sending gets
 
 
