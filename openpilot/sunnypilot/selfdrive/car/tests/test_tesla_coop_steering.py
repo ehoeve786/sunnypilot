@@ -12,7 +12,7 @@ from opendbc.sunnypilot.car.tesla.coop_steering import CoopSteeringCarController
                                                        HAND_MAX_LEAD, RETURN_JERK, STEER_REST_TORQUE_MAX, get_lat_accel_from_steer, \
                                                        get_steer_from_lat_accel
 from opendbc.sunnypilot.car.tesla.early_release import RELEASE_MAX_TORQUE, RELEASE_MIN_TORQUE, OPEN_HAND_TIME_V, \
-                                                       RESTING_HAND_TIME_V, EarlyRelease, get_release_torque
+                                                       RESTING_HAND_TIME_V, STILL_WHEEL_TIME_V, EarlyRelease, get_release_torque
 from opendbc.sunnypilot.car.tesla.hands_on_pause import HandsOnPause, RESUME_HANDS_OFF_TIME
 from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
 from openpilot.common.test import OpenpilotTestCase
@@ -117,6 +117,14 @@ class TestTeslaCoopSteering(OpenpilotTestCase):
     assert max(a - b for a, b in pairwise(angles)) < return_step + 1e-6
     assert abs(self.angle) < 0.01
 
+  def test_return_is_soon_done_when_slow(self):
+    for v_ego in (PARKING_SPEED, 8.):
+      self.reset()
+      self.angle = 15.
+      self.steer(0., v_ego, 0.1, lat_active=False)
+      self.steer(0., v_ego, 0.7)
+      assert 0. < self.angle < 3.
+
   def test_steering_starts_from_the_wheel(self):
     self.angle = 5.
     self.steer(0., HIGHWAY_SPEED, 0.1, lat_active=False)
@@ -200,9 +208,9 @@ class TestTeslaEarlyRelease(OpenpilotTestCase):
     assert all(release_torque(a, HIGHWAY_SPEED) == RELEASE_MAX_TORQUE for a in (-1., 0., 1.))
 
   def test_takes_back_from_an_open_hand(self):
-    for v_ego, open_hand_time in zip((PARKING_SPEED, HIGHWAY_SPEED), OPEN_HAND_TIME_V, strict=True):
+    for v_ego, still_wheel_time in zip((PARKING_SPEED, HIGHWAY_SPEED), STILL_WHEEL_TIME_V, strict=True):
       self.reset()
-      frames = round(open_hand_time / DT_CTRL)
+      frames = round(still_wheel_time / DT_CTRL)
       assert self.pull(3., v_ego, frames=20)[-1]
       # still holding, or holding a moving wheel
       assert all(self.pull(1.2, v_ego, frames=200))
@@ -213,28 +221,31 @@ class TestTeslaEarlyRelease(OpenpilotTestCase):
       assert all(self.pull(0., v_ego, frames=frames - 1))
       assert not self.pull(0., v_ego)[0]
 
-  def test_waits_longer_for_a_resting_hand(self):
-    for v_ego, open_hand_time, resting_hand_time in ((PARKING_SPEED, OPEN_HAND_TIME_V[0], RESTING_HAND_TIME_V[0]), (10., 0.55, 1.15)):
-      for torque, wait in ((0.3, open_hand_time), (0.8, resting_hand_time)):
+  def test_waits_longer_for_a_moving_wheel_or_a_resting_hand(self):
+    slow = (STILL_WHEEL_TIME_V[0], OPEN_HAND_TIME_V[0], RESTING_HAND_TIME_V[0])
+    for v_ego, waits in ((PARKING_SPEED, slow), (10., (0.4, 0.55, 1.15))):
+      for (torque, rate), wait in zip(((0.2, 5.), (0.2, 20.), (0.8, 5.)), waits, strict=True):
         self.reset()
         assert self.pull(3., v_ego, frames=20)[-1]
         frames = round(wait / DT_CTRL)
-        assert all(self.pull(torque, v_ego, frames=frames - 1)), (v_ego, torque)
-        assert not any(self.pull(torque, v_ego, frames=2)[1:]), (v_ego, torque)
+        assert all(self.pull(torque, v_ego, frames=frames - 1, rate=rate)), (v_ego, torque, rate)
+        assert not any(self.pull(torque, v_ego, frames=2, rate=rate)[1:]), (v_ego, torque, rate)
 
   def test_light_hand_on_a_moving_wheel_keeps_it(self):
     assert self.pull(3., PARKING_SPEED, frames=20)[-1]
     assert all(self.pull(0.4, PARKING_SPEED, frames=500, rate=35.))
 
-  def test_open_hand_time_starts_over_with_each_pull(self):
-    frames = round(OPEN_HAND_TIME_V[0] / DT_CTRL)
-    for _ in range(2):
-      assert self.pull(3., PARKING_SPEED, frames=20)[-1]
-      assert all(self.pull(0., PARKING_SPEED, frames=frames - 1))
-      assert not self.pull(0., PARKING_SPEED)[0]
-    # also when only the EPS reports the pull
-    assert self.pull(0., PARKING_SPEED, hands_on_level=3)[0]
-    assert all(self.pull(0., PARKING_SPEED, frames=frames - 1))
+  def test_wait_starts_over_with_each_pull(self):
+    for rate, wait in ((0., STILL_WHEEL_TIME_V[0]), (20., OPEN_HAND_TIME_V[0])):
+      self.reset()
+      frames = round(wait / DT_CTRL)
+      for _ in range(2):
+        assert self.pull(3., PARKING_SPEED, frames=20)[-1]
+        assert all(self.pull(0., PARKING_SPEED, frames=frames - 1, rate=rate))
+        assert not self.pull(0., PARKING_SPEED, rate=rate)[0]
+      # also when only the EPS reports the pull
+      assert self.pull(0., PARKING_SPEED, hands_on_level=3)[0]
+      assert all(self.pull(0., PARKING_SPEED, frames=frames - 1, rate=rate))
 
   def test_hands_on_level_3_lets_go(self):
     assert self.pull(0., HIGHWAY_SPEED, hands_on_level=3)[0]
