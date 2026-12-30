@@ -231,6 +231,9 @@ class Rpc:
     return {"values": values}
 
   def _set(self, args: dict) -> dict:
+    # the same rule as sunnylinkd.saveParams
+    if not self._params.get_bool("IsOffroad"):
+      raise _refused("settings can only be changed while offroad")
     values = args.get("values")
     if not isinstance(values, dict):
       raise _refused("values must be an object")

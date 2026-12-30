@@ -387,7 +387,7 @@ class TestReconnect(OpenpilotTestCase):
 class TestRpcOverSession(OpenpilotTestCase):
   def session(self, mocker) -> tuple[Harness, Phone]:
     known = {"DongleId", "CarParamsSP", "SunnylinkTempFault", "BluetoothAllowed", "BluetoothEnabled", "SunnylinkLocalBleGrants"}
-    h = Harness(mocker, {"SunnylinkEnabled": True}, known)
+    h = Harness(mocker, {"SunnylinkEnabled": True, "IsOffroad": True}, known)
     h.open_window()
     phone = h.new_phone()
     assert full_ceremony(h, phone) == s.GRANT_ADDED
@@ -412,6 +412,12 @@ class TestRpcOverSession(OpenpilotTestCase):
     assert got["result"] == {"values": {"CarParamsSP": "x", "SunnylinkTempFault": None}}
     refused = phone.rpc("params.set", 0.0, {"values": {"CarParamsSP": "y", "BluetoothAllowed": False}})
     assert refused["error"]["code"] == -32001 and h.params.data["CarParamsSP"] == "x"
+
+  def test_params_set_refused_onroad(self, mocker):
+    h, phone = self.session(mocker)
+    h.params.data["IsOffroad"] = False
+    refused = phone.rpc("params.set", 0.0, {"values": {"CarParamsSP": "x"}})
+    assert refused["error"]["code"] == -32001 and "CarParamsSP" not in h.params.data
 
   def test_params_get_refuses_local_keys(self, mocker):
     _, phone = self.session(mocker)
