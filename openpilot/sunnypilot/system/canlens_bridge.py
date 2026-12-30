@@ -18,6 +18,7 @@ PORTS = {'can': 62300, 'carState': 9041, 'deviceState': 17667, 'pandaStates': 50
          'errorLogMessage': 38747}
 BIND_RETRY = 5.0
 MAX_CLIENTS = 4  # per service. One more takes the place of the oldest, so a phone that reconnects always gets in
+SUBSCRIBE_WITHIN = 5  # s for a client to subscribe
 MAX_QUEUE = 2 * 1024 * 1024  # bytes waiting for a client before it's dropped
 GONE_AFTER = 30  # s without an answer before a client is dropped
 
@@ -34,8 +35,10 @@ def listen(port):
   server = socket.create_server(('', port))
   server.setblocking(False)
   server.setsockopt(socket.IPPROTO_IP, socket.IP_TTL, 1)  # same network only: nothing gets past a router, the modem's included
+  server.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
   server.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
   server.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, GONE_AFTER)
+  server.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 5)
   server.setsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT, GONE_AFTER * 1000)
   return server
 
@@ -47,6 +50,7 @@ class Client:
     self.received = b''
     self.queue = bytearray(HELLO)
     self.greeted = self.subscribed = False
+    self.since = time.monotonic()
 
   def read(self):
     data = self.sock.recv(1024)
@@ -75,11 +79,10 @@ class Client:
     self.queue += dat
 
   def flush(self):
+    if not self.subscribed and time.monotonic() - self.since > SUBSCRIBE_WITHIN:
+      raise ConnectionError("didn't subscribe")
     if self.queue:
-      try:
-        del self.queue[:self.sock.send(self.queue)]
-      except BlockingIOError:
-        pass
+      del self.queue[:self.sock.send(self.queue)]
 
 
 class Service:
@@ -113,8 +116,10 @@ class Service:
         self.clients.append(Client(self.server.accept()[0]))
       except OSError:  # left already
         pass
-      if len(self.clients) > MAX_CLIENTS:
-        self.clients.pop(0).sock.close()
+      if len(self.clients) > MAX_CLIENTS:  # one that isn't subscribed goes first
+        oldest = min(self.clients[:-1], key=lambda c: c.subscribed)
+        oldest.sock.close()
+        self.clients.remove(oldest)
     self.each(Client.read, [c for c in self.clients if c.sock in ready])
 
     subscribed = any(c.subscribed for c in self.clients)

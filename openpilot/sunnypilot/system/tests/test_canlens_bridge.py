@@ -68,7 +68,7 @@ class TestCanLensBridge(OpenpilotTestCase):
     self.ports = free_ports()
 
   def start(self):
-    with mock.patch.multiple(canlens_bridge, PORTS=self.ports, BIND_RETRY=0.1):
+    with mock.patch.multiple(canlens_bridge, PORTS=self.ports, BIND_RETRY=0.1, SUBSCRIBE_WITHIN=1):
       proc = multiprocessing.Process(target=canlens_bridge.main)
       proc.start()
     self.addCleanup(proc.join)
@@ -165,6 +165,21 @@ class TestCanLensBridge(OpenpilotTestCase):
     self.pubs['can'].send(b'last')
     while phone.frame()[1] != b'last':
       pass
+
+  def test_silent_connections_do_not_push_a_subscriber_out(self):
+    self.start()
+    phone = self.phone('can')
+    self.first(phone, 'can', b'x')
+    silent = [socket.create_connection(('127.0.0.1', self.ports['can'])) for _ in range(canlens_bridge.MAX_CLIENTS * 2)]
+    self.assertTrue(silent[0].recv(100))  # served
+    self.pubs['can'].send(b'last')
+    while phone.frame()[1] != b'last':
+      pass
+    silent[-1].settimeout(5)
+    while silent[-1].recv(100):  # until it's hung up on
+      pass
+    for sock in silent:
+      sock.close()
 
   def test_the_oldest_client_makes_room(self):
     self.start()
