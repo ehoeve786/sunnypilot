@@ -206,6 +206,13 @@ class TestStreetGuide(OpenpilotTestCase):
     self.assertEqual((last.here, last.current, last.street), (True, '', 'Bridge'))
     self.assertAlmostEqual(last.distance, 0.1 * BLOCK, delta=5)
 
+  def test_turn_after_the_street_that_a_ramp_leads_to(self):
+    city = City([way(1, '', [(0, 0), (0, 1)]), way(2, 'Bridge', [(0, 1), (0, 1.4), (0, 2)], lanes='2'), way(3, 'Side Street', [(0, 1.4), (1, 1.4)])])
+    last = self.drive((0, 0.2), (0, 0.9), (0.8, 1.4), city)[-1]
+    assert last is not None
+    self.assertEqual((last.here, last.street, last.next_turn), (True, 'Bridge', STRAIGHT))
+    self.assertAlmostEqual(last.distance, 0.1 * BLOCK, delta=5)
+
   def test_piece_without_a_name(self):
     city = City([way(1, 'Main Street', [(0, 0), (0, 1)]), way(2, '', [(0, 1), (0, 1.2)]), way(3, 'Main Street', [(0, 1.2), (0, 2)])])
     guidances = self.drive((0, 0.2), (0, 1.8), city=city)

@@ -9,7 +9,7 @@ import raylib_nb as rl
 from openpilot.common.constants import CV
 from openpilot.selfdrive.ui.mici.onroad.torque_bar import TorqueBar
 from openpilot.selfdrive.ui.sunnypilot.onroad.developer_ui import DeveloperUiRenderer, DeveloperUiState, get_bottom_dev_ui_offset
-from openpilot.selfdrive.ui.sunnypilot.onroad.highway_guide import PANEL_HEIGHT, PANEL_WIDTH, PANEL_X, PANEL_Y, STREET_PANEL_HEIGHT, HighwayGuideRenderer
+from openpilot.selfdrive.ui.sunnypilot.onroad.highway_guide import PANEL_HEIGHT, PANEL_WIDTH, PANEL_X, PANEL_Y, HighwayGuideRenderer
 from openpilot.selfdrive.ui.sunnypilot.onroad.route_notice import RouteNoticeRenderer
 from openpilot.selfdrive.ui.sunnypilot.onroad.road_name import RoadNameRenderer
 from openpilot.selfdrive.ui.sunnypilot.onroad.rocket_fuel import RocketFuel
@@ -145,8 +145,9 @@ class HudRendererSP(HudRenderer):
 
     self.developer_ui.render(rect)
     self.road_name_renderer.render(rect)
-    self.highway_guide_renderer.render(rl.Rectangle(rect.x + PANEL_X, rect.y + PANEL_Y, PANEL_WIDTH, PANEL_HEIGHT))
-    self.street_guide_renderer.render(rl.Rectangle(rect.x + PANEL_X, rect.y + PANEL_Y, PANEL_WIDTH, STREET_PANEL_HEIGHT))
+    lane_panel = rl.Rectangle(rect.x + PANEL_X, rect.y + PANEL_Y, PANEL_WIDTH, PANEL_HEIGHT)
+    self.highway_guide_renderer.render(lane_panel)
+    self.street_guide_renderer.render(lane_panel)
     self.route_notice_renderer.render(rect)
     self.speed_limit_renderer.render(rect)
     self.smart_cruise_control_renderer.render(rect)

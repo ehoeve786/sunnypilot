@@ -18,8 +18,9 @@ from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.label import gui_label
 
 TITLE_HEIGHT, TEXT_HEIGHT = 46, 50
-ROW_GAP = 14
-DISTANCE_WIDTH = 140  # for the longest one, so the street name doesn't change on the way
+TOP, ROW_GAP = 18, 14
+MAX_HEIGHT = TOP + 2 * TITLE_HEIGHT + LANE_HEIGHT + TEXT_HEIGHT + 4 * ROW_GAP
+DISTANCE_WIDTH = 140  # for most of them, so the street name doesn't change on the way
 OWN_LANE_BORDER = 6
 DIMMED = rl.Color(150, 150, 150, 255)
 
@@ -119,7 +120,7 @@ def draw_arrow(x: float, y: float, lane: str, color: rl.Color):
 
 
 class StreetGuideRenderer(Widget):
-  """Fills the panel it's given, or less of it when there's less to show."""
+  """As high as what there is to show, from the top of the panel it's given."""
 
   def __init__(self):
     super().__init__()
@@ -145,11 +146,11 @@ class StreetGuideRenderer(Widget):
     else:
       text = turn_text(guide) if turning else light_text(guide)
 
-    rows = [(TITLE_HEIGHT, guide.current), (LANE_HEIGHT, lanes), (TITLE_HEIGHT, guide.street), (TEXT_HEIGHT, text)]
-    missing = sum(height + ROW_GAP for height, content in rows if not content)
-    panel = rl.Rectangle(panel.x, panel.y, panel.width, panel.height - missing)
-    rl.draw_rectangle_rounded(panel, 0.2, 10, COLORS.BLACK_TRANSLUCENT)
-    x, y, width = panel.x + PADDING, panel.y + 18, panel.width - 2 * PADDING
+    ahead = bool(guide.street) or not guide.here
+    rows = ((TITLE_HEIGHT, guide.current), (LANE_HEIGHT, lanes), (TITLE_HEIGHT, ahead), (TEXT_HEIGHT, text))
+    height = TOP + sum(row + ROW_GAP for row, shown in rows if shown)
+    rl.draw_rectangle_rounded(rl.Rectangle(panel.x, panel.y, panel.width, height), 0.2, 10, COLORS.BLACK_TRANSLUCENT)
+    x, y, width = panel.x + PADDING, panel.y + TOP, panel.width - 2 * PADDING
 
     if guide.current:
       self._render_name(rl.Rectangle(x, y, width, TITLE_HEIGHT), shorten(guide.current), COLORS.WHITE)
@@ -157,7 +158,7 @@ class StreetGuideRenderer(Widget):
     if lanes:
       self._render_lanes(x, y, width, lanes, set(guide.targetLanes), guide.lane)
       y += LANE_HEIGHT + ROW_GAP
-    if guide.street:
+    if ahead:
       self._render_ahead(rl.Rectangle(x, y, width, TITLE_HEIGHT), guide, color)
       y += TITLE_HEIGHT + ROW_GAP
     if text:
@@ -176,12 +177,14 @@ class StreetGuideRenderer(Widget):
     rl.draw_text_ex(self._font_bold, distance, rl.Vector2(rect.x + rect.width - distance_width, rect.y), TITLE_HEIGHT, 0, color)
     icon_width = 0
     names = shorten(guide.street)
-    if guide.turn == STRAIGHT:
+    if not guide.street and guide.turn == STRAIGHT:
+      names = [tr("Next light")]
+    elif guide.turn == STRAIGHT:
       names = [tr("Next: {}").format(name) for name in names] + names
     else:
       icon_width = 56
       draw_arrow(rect.x + 20, rect.y + 20, 'left' if guide.turn == LEFT else 'right', color)
-    name_rect = rl.Rectangle(rect.x + icon_width, rect.y, rect.width - icon_width - DISTANCE_WIDTH, rect.height)
+    name_rect = rl.Rectangle(rect.x + icon_width, rect.y, rect.width - icon_width - max(DISTANCE_WIDTH, distance_width + 20), rect.height)
     self._render_name(name_rect, names, color)
 
   @staticmethod

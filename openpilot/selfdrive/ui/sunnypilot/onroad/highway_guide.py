@@ -17,7 +17,6 @@ from openpilot.system.ui.widgets.label import gui_label
 
 PANEL_X, PANEL_Y = 46, 270  # below the speed limit, where the car's mirror doesn't cover the screen
 PANEL_WIDTH, PANEL_HEIGHT = 620, 250
-STREET_PANEL_HEIGHT = 290
 PADDING = 28
 LANE_HEIGHT = 74
 LANE_GAP = 10

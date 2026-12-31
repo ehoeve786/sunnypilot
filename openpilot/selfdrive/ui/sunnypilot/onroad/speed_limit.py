@@ -12,7 +12,8 @@ import raylib_nb as rl
 from openpilot.cereal import custom
 from openpilot.common.constants import CV
 from openpilot.selfdrive.ui.onroad.hud_renderer import UI_CONFIG
-from openpilot.selfdrive.ui.sunnypilot.onroad.highway_guide import PANEL_HEIGHT, PANEL_Y, STREET_PANEL_HEIGHT
+from openpilot.selfdrive.ui.sunnypilot.onroad.highway_guide import PANEL_HEIGHT, PANEL_Y
+from openpilot.selfdrive.ui.sunnypilot.onroad.street_guide import MAX_HEIGHT
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Mode as SpeedLimitMode
 from openpilot.common.hardware import HARDWARE
@@ -295,7 +296,7 @@ class SpeedLimitRenderer(Widget, SpeedLimitAlertRenderer):
 
     y = sign_rect.y + sign_rect.height + 10
     if ui_state.highway_lane_guide or ui_state.city_lane_guide:
-      y = self.rect.y + PANEL_Y + (STREET_PANEL_HEIGHT if ui_state.city_lane_guide else PANEL_HEIGHT) + 10
+      y = self.rect.y + PANEL_Y + (MAX_HEIGHT if ui_state.city_lane_guide else PANEL_HEIGHT) + 10
     rect = rl.Rectangle(sign_rect.x + (sign_rect.width - 170) / 2, y, 170, 160)
     rl.draw_rectangle_rounded(rect, 0.35, 10, Colors.SUB_BG)
     rl.draw_rectangle_rounded_lines_ex(rect, 0.35, 10, 3, Colors.MUTCD_LINES)

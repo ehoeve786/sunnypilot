@@ -106,12 +106,10 @@ class StreetGuide:
       self._last_heading = None
       return
     name = self.map.street_name(self.match.edge) if not self.map.is_highway(self.match.edge) else ''
-    if self.steady and name:
-      self._last_name, self._last_heading, self._since_name = name, self.match.heading, 0.0
-      return
-    if self._last_heading is None:  # it just started moving
-      self._last_name = name if name == self._last_name else ''
+    if (self.steady and name) or self._last_heading is None:
+      self._last_name = name if self.steady or name == self._last_name else ''  # not steady when it just started moving
       self._last_heading, self._since_name = self.match.heading, 0.0
+      return
     self._since_name += abs(speed) * dt
     turned = moving and abs(angle_diff(bearing, self._last_heading)) > TURN
     if turned or self._since_name > KEEP_NAME_DISTANCE:
@@ -253,14 +251,14 @@ class StreetGuide:
   def is_ahead(self, street: int) -> bool:
     return self.match is not None and street in self._path_ahead(self.match.edge)[0]
 
-  def _path_ahead(self, street: int) -> tuple[list[int], list[Turn]]:
+  def _path_ahead(self, street: int, reach: float = LIGHT_DISTANCE) -> tuple[list[int], list[Turn]]:
     """The streets ahead and the turns on them, along the route or else straight on."""
     if self.route is not None and street in self.route:
       at = self.route.index(street)
       return self.route[at:], [Turn(t.approach - at, t.exit - at, t.side) for t in self.turns if t.approach >= at]
     path = [street]
     distance = 0.0
-    while distance < LIGHT_DISTANCE:
+    while distance < reach:
       onto = self.map.straight_on(path[-1])
       if onto is None or onto in path:
         break
@@ -278,36 +276,28 @@ class StreetGuide:
     path, turns = self._path_ahead(self.match.edge)
     reach = max(TURN_DISTANCE, speed * TURN_TIME)
     result = self._at_junction(path, along, turns, reach) or self._on_street(path, along, turns, reach)
-    result.current, leads_to, distance = self._names(path, along)
-    if result.here and not result.current:
-      if not leads_to:
-        return None
-      result.street = leads_to
-      if result.next_turn == STRAIGHT:
-        result.distance = distance
-    return result
+    name, distance = self._first_name(path[0], along)
+    if distance <= 0 or name == self._last_name:  # some streets have a piece without a name
+      result.current = name
+    elif result.here:
+      if result.distance > distance + JUNCTION_LENGTH:
+        result.next_turn = STRAIGHT  # it's after that street
+      result.street, result.distance = name, distance
+    return result if result.current or result.street or not result.here else None
 
-  def _names(self, path: list[int], along: float) -> tuple[str, str, float]:
-    """The name of the street the car is on, or else the first one it leads to and the distance."""
-    name = self.map.street_name(path[0])
-    if name:
-      return name, '', 0.0
-    ahead = list(path)
-    i = 0
-    distance = self.map.length[path[0]] - along
-    while distance < RAMP_DISTANCE:
-      i += 1
-      if i == len(ahead):
-        onto = self.map.straight_on(ahead[-1])
-        if onto is None or onto in ahead:
-          break
-        ahead.append(onto)
-      leads_to = self.map.street_name(ahead[i])
-      if leads_to:
-        # some streets have a piece without a name
-        return (leads_to, '', 0.0) if leads_to == self._last_name else ('', leads_to, distance)
-      distance += self.map.length[ahead[i]]
-    return '', '', 0.0
+  def _first_name(self, street: int, along: float) -> tuple[str, float]:
+    """The first street with a name from here on, and the distance to it, 0 or less for the one the car is on."""
+    path, _ = self._path_ahead(street, RAMP_DISTANCE)
+    distance = -along
+    for i, edge in enumerate(path):
+      name = self.map.street_name(edge)
+      if name:
+        guess = self.route is not None and street in self.route and not self._is_certain(path, i)
+        return ('', distance) if guess else (name, distance)
+      distance += self.map.length[edge]
+      if distance > RAMP_DISTANCE:
+        break
+    return '', distance
 
   def _on_street(self, path: list[int], along: float, turns: list[Turn], reach: float) -> StreetGuidance:
     street = path[0]
