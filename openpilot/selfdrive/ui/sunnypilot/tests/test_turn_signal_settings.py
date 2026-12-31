@@ -47,6 +47,12 @@ class TestTurnSignalSettings(OpenpilotTestCase):
     car_state.turnSignalSide = int(Request.LEFT)
     assert not left.enabled and not right.enabled and cancel.enabled
 
+    assert settings.highway_lane_change_toggle.is_visible
+
     params.get_bool.return_value = False
     settings.update_settings()
     assert not settings.turn_signal_buttons.is_visible and not settings.turn_signal_cancel.is_visible
+
+    tesla.ui_state.CP_SP.flags = 0
+    settings.update_settings()
+    assert not settings.highway_lane_change_toggle.is_visible

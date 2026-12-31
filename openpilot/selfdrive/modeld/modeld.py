@@ -46,6 +46,7 @@ from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_drivi
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
 from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, chestnut_compiled, modeld_pkl_path, load_oob, wait_for_chestnut
 from openpilot.sunnypilot.livedelay.helpers import get_lat_delay
+from openpilot.sunnypilot.modeld_v2.desire_history import clear_desires, desire_queues
 from openpilot.sunnypilot.modeld_v2.modeld_base import ModelStateBase
 from openpilot.sunnypilot.selfdrive.controls.lib.relc import RoadEdgeLaneChangeController
 
@@ -235,6 +236,16 @@ class ModelState(ModelStateBase):
       outputs_dict['raw_pred'] = model_output.copy()
     return outputs_dict
 
+  def clear_lane_change_desire(self) -> None:
+    """The model finishes a lane change it was asked for in the last seconds, unless that is taken out of its history."""
+    if self.chestnut:  # no host mapping over USB
+      return
+    try:
+      states = {name: self.input_queues[name] for name in self.state_pairs}
+      clear_desires(desire_queues(states, ModelConstants.DESIRE_LEN), log.Desire.laneChangeLeft)
+    except Exception:
+      cloudlog.exception("lane change desire not cleared")
+
   def warmup(self) -> None:
     dummy_frames = {k: np.zeros(self.frame_copy_size, dtype=np.uint8) for k in self.vision_input_names}
     eye = np.eye(3, dtype=np.float32)
@@ -324,7 +335,7 @@ def main(demo=False):
   pub_socks = ["modelV2", "drivingModelData", "cameraOdometry", "modelDataV2SP"] + (["chestnutGpuState"] if CHESTNUT else [])
   pm = PubMaster(pub_socks)
   sm = SubMaster(["deviceState", "carState", "narrowRoadCameraState", "extrinsicsCalibration", "driverMonitoringState",
-                  "carControl", "controlsState", "lateralDelay", "carStateSP"])
+                  "carControl", "controlsState", "lateralDelay", "carStateSP", "highwayGuideSP"])
 
   publish_state = PublishState()
   params = Params()
@@ -436,6 +447,9 @@ def main(demo=False):
       'action_t': np.array([lat_action_t, long_action_t], dtype=np.float32),
     }
 
+    if DH.highway.aborted:
+      model.clear_lane_change_desire()
+
     mt1 = time.perf_counter()
     try:
       send_chestnut = (chestnut_state is not None and
@@ -477,11 +491,13 @@ def main(demo=False):
       r_lane_change_prob = desire_state[log.Desire.laneChangeRight]
       lane_change_prob = l_lane_change_prob + r_lane_change_prob
       left_edge, right_edge = RELC.update_and_fill(modelv2_send.modelV2, mdv2sp_send.modelDataV2SP, v_ego)
+      DH.highway.read(sm, modelv2_send.modelV2, can_abort=not model.chestnut)
       DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob, left_edge, right_edge, DH.lane_change_gate(sm))
       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
       mdv2sp_send.valid = modelv2_send.valid
       mdv2sp_send.modelDataV2SP.laneTurnDirection = DH.lane_turn_direction
+      mdv2sp_send.modelDataV2SP.turnSignal = DH.highway.side
 
       fill_driving_model_data(drivingdata_send, modelv2_send)
       fill_pose_msg(posenet_send, model_output, meta_main.frame_id, vipc_dropped_frames, meta_main.timestamp_eof, extrinsics_calibration_seen)

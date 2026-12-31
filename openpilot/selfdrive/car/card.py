@@ -280,6 +280,8 @@ class Car:
       self.pm.send('sendcan', can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid))
 
       self.CC_prev = CC
+    elif can_sends := sunnypilot_interfaces.end_turn_signal(self.CI):
+      self.pm.send('sendcan', can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid))
 
   def step(self):
     CS, CS_SP, RD = self.state_update()

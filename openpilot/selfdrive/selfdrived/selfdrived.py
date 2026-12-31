@@ -366,7 +366,9 @@ class SelfdriveD:
     # ******************************************************************************************
 
     # Handle lane change
-    if self.sm['modelV2'].meta.laneChangeState == LaneChangeState.preLaneChange:
+    if self.sm['modelDataV2SP'].turnSignal and self.sm['modelV2'].meta.laneChangeState in (LaneChangeState.off, LaneChangeState.preLaneChange):
+      self.events_sp.add(custom.OnroadEventSP.EventName.laneChangeSignaled)
+    elif self.sm['modelV2'].meta.laneChangeState == LaneChangeState.preLaneChange:
       direction = self.sm['modelV2'].meta.laneChangeDirection
       mdv2sp = self.sm['modelDataV2SP']
 

@@ -78,7 +78,7 @@ def canlens_bridge(started: bool, params: Params, CP: car.CarParams) -> bool:
   return params.get_bool("CanLensBridge")
 
 def lane_guide_used(params: Params) -> bool:
-  return params.get_bool("HighwayLaneGuide") or params.get_bool("HighwayLaneHighlight")
+  return any(params.get_bool(key) for key in ("HighwayLaneGuide", "HighwayLaneHighlight", "HighwayLaneChange"))
 
 def highway_lane_guide(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and lane_guide_used(params)

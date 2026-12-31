@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publishes the highway lane guide for the screen. Nothing that drives the car reads it.
+"""Publishes the highway lane guide for the screen and the highway lane change.
 
 It finds its own route offline, apart from navigation/navd.py, which needs Mapbox.
 """
@@ -29,6 +29,8 @@ def make_message(guidance: Guidance | None):
     out.exitName = guidance.exit_name
     out.exitOnRoute = guidance.exit_on_route
     out.highlight = guidance.highlight
+    out.junctionDistance = guidance.junction_distance
+    out.mapped = guidance.mapped
   return msg
 
 

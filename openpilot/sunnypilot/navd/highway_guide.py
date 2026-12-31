@@ -14,6 +14,7 @@ LANE_CHANGE_TIME = 20.0  # s per lane change
 MIN_PROMPT_DISTANCE = 500.0  # m
 CLOSE_JUNCTIONS = 800.0  # m, junctions this close together are prepared for as one
 OFF_ROUTE_UPDATES = 15
+EXIT_DISTANCE = 1500.0  # m, to the exit that a lane opens for
 MIN_MATCH_SPEED = 3.0  # m/s, below it the GPS bearing means nothing
 
 
@@ -30,6 +31,8 @@ class Guidance:
   exit_name: str = ''
   exit_on_route: bool = False  # the exit shown is the one to take
   highlight: bool = False  # the car's lane is certain enough to color the nearest target lane on the road
+  junction_distance: float = 0.0  # m to where the target lanes of the route part from the others
+  mapped: bool = False  # those lanes are on the map as such, not worked out from the number of lanes
 
 
 class HighwayGuide:
@@ -42,6 +45,7 @@ class HighwayGuide:
     self._off_route = 0
     self._split: tuple[Edge, np.ndarray] | None = None  # the last road before a junction and the lane belief on it
     self._prompted: Edge | None = None
+    self._ramps = (False, False)
 
   def set_destination(self, destination: tuple[float, float] | None):
     """(latitude, longitude), or None to only show the exits passed."""
@@ -65,11 +69,12 @@ class HighwayGuide:
     if edge is not last:
       self._change_edge(last, edge)
     self._update_route()
+    self._ramps = self.map.ramps_near(self.match) if self.match is not None else (False, False)
 
   def update_lane(self, dt: float, *view):
-    """view: the arguments of LaneEstimator.update."""
+    """view: the arguments of LaneEstimator.update, from left_lane to right_gap."""
     if self.match is not None:
-      self.estimator.update(dt, *view)
+      self.estimator.update(dt, *view, self._ramps)
 
   def _change_edge(self, last: Edge | None, edge: Edge | None):
     path = self.map.path(last, edge) if last is not None and edge is not None else None
@@ -86,7 +91,7 @@ class HighwayGuide:
       if len(self.map.branches(before)) > 1:
         self._split = before, self.estimator.belief
       joining = sum(e.lanes for e in self.map.into[before.end] if e is not before and e.is_link)
-      self.estimator.set_edge(after, self.map.lanes_to(before, after), joining)
+      self.estimator.set_edge(after, self.map.lanes_to(before, after), joining, self.map.next_exit_left(after, EXIT_DISTANCE))
 
   def _update_route(self):
     if self._destination is None or self.match is None:
@@ -130,6 +135,7 @@ class HighwayGuide:
     """Fill in the lanes for the route and the lane changes left."""
     first: Branch | None = None
     lanes = list(range(result.lanes))  # of this road, that stay on the route
+    mapped = True
     for junction in junctions:
       if first is not None and junction.distance - first.distance > CLOSE_JUNCTIONS:
         break
@@ -139,6 +145,7 @@ class HighwayGuide:
       if staying and len(staying) < len(lanes):
         first = first or junction
         lanes = sorted(staying)
+        mapped &= self.map.arrows_to(junction.into) is not None and self._keeps_lanes(junction.into)
     if first is None:
       self._prompted = None
       return
@@ -149,7 +156,18 @@ class HighwayGuide:
     result.prompt = first.distance < lead or first.into is self._prompted
     self._prompted = first.into if result.prompt else None
     if result.prompt or first.distance < SHOW_DISTANCE:
-      result.target, result.changes = set(lanes), changes
+      result.target, result.changes, result.junction_distance, result.mapped = set(lanes), changes, first.distance, mapped
+
+  def _keeps_lanes(self, last: Edge) -> bool:
+    """No lane ends between the car and the end of that road."""
+    assert self.match is not None and self.route is not None
+    edge = self.match.edge
+    while edge is not last:
+      following = self.route[self.route.index(edge) + 1]
+      if following.lanes < edge.lanes:
+        return False
+      edge = following
+    return True
 
   def _lanes_here(self, here: int, junction: Branch, lanes: set[int]) -> set[int]:
     """Lanes of the current road that become the given lanes at a junction. Lanes open on the side of the exit."""

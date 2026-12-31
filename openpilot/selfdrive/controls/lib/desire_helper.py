@@ -2,6 +2,7 @@ from openpilot.cereal import log, custom
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
 from openpilot.sunnypilot.selfdrive.controls.lib.auto_lane_change import AutoLaneChangeController, AutoLaneChangeMode
+from openpilot.sunnypilot.selfdrive.controls.lib.highway_lane_change import HighwayLaneChange
 from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_desire import LaneTurnController
 
 LaneChangeState = log.LaneChangeState
@@ -24,10 +25,12 @@ class DesireHelper:
     self.lane_change_direction = LaneChangeDirection.none
     self.lane_change_timer = 0.0
     self.prev_one_blinker = False
+    self.prev_own_blinker = False
     self.prev_steering_pressed = False
     self.steering_pressed = False
     self.desire = log.Desire.none
     self.alc = AutoLaneChangeController(self)
+    self.highway = HighwayLaneChange()
     self.lane_turn_controller = LaneTurnController(self)
     self.lane_turn_direction = TurnDirection.none
     self.turn_frames = 0
@@ -61,12 +64,21 @@ class DesireHelper:
                                                left_blinker=carstate.leftBlinker, right_blinker=carstate.rightBlinker, v_ego=v_ego)
     self.lane_turn_direction = self.lane_turn_controller.get_turn_direction()
 
-    if not lateral_active or self.lane_change_timer > LANE_CHANGE_TIME_MAX or self.alc.lane_change_set_timer == AutoLaneChangeMode.OFF:
+    alc_off = self.alc.lane_change_set_timer == AutoLaneChangeMode.OFF
+    self.highway.update(carstate, lateral_active and not alc_off, self.lane_change_state == LaneChangeState.laneChangeStarting,
+                        (left_edge_detected, right_edge_detected))
+
+    # from the lamp of the highway lane change straight to the driver's is a new signal
+    own_blinker = one_blinker and self.highway.holds(self.get_lane_change_direction(carstate))
+    prev_one_blinker = self.prev_one_blinker and not (self.prev_own_blinker and not own_blinker)
+    self.prev_own_blinker = own_blinker
+
+    if not lateral_active or self.lane_change_timer > LANE_CHANGE_TIME_MAX or alc_off or self.highway.stopped:
       self.lane_change_state = LaneChangeState.off
       self.lane_change_direction = LaneChangeDirection.none
       self.lane_change_timer = 0.0
     else:
-      if self.lane_change_state == LaneChangeState.off and one_blinker and not self.prev_one_blinker and not below_lane_change_speed:
+      if self.lane_change_state == LaneChangeState.off and one_blinker and not prev_one_blinker and not below_lane_change_speed:
         self.lane_change_state = LaneChangeState.preLaneChange
         self.lane_change_timer = 0.0
         # Initialize lane change direction to prevent UI alert flicker
@@ -89,11 +101,15 @@ class DesireHelper:
         side_ok = lc_gate is None or lc_gate[self.lane_change_direction == LaneChangeDirection.right]
         self.alc.update_lane_change(blindspot_detected, edge_detected, carstate.brakePressed, torque_applied, side_ok)
 
+        start = (torque_applied or self.alc.auto_lane_change_allowed) and not self.alc.lane_change_blocked
+        if self.highway.holds(self.lane_change_direction):
+          start = self.highway.ready
+
         if not one_blinker or below_lane_change_speed:
           self.lane_change_state = LaneChangeState.off
           self.lane_change_direction = LaneChangeDirection.none
           self.lane_change_timer = 0.0
-        elif (torque_applied or self.alc.auto_lane_change_allowed) and not self.alc.lane_change_blocked:
+        elif start:
           self.lane_change_state = LaneChangeState.laneChangeStarting
           self.lane_change_timer = 0.0
 
@@ -102,7 +118,7 @@ class DesireHelper:
 
         if lane_change_prob < 0.02 and self.lane_change_timer >= LANE_CHANGE_START_TIME:
           self.lane_change_timer = 0.0
-          if one_blinker:
+          if one_blinker and not self.highway.changing:
             self.lane_change_state = LaneChangeState.preLaneChange
             self.lane_change_direction = self.get_lane_change_direction(carstate)
           else:

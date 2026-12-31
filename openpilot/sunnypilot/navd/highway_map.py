@@ -4,6 +4,7 @@ import heapq
 import json
 import math
 import os
+from collections.abc import Iterator
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 from itertools import pairwise
@@ -22,6 +23,8 @@ MATCH_ANGLE = 50.0  # deg
 SURFACE_SPEED = 20 * CV.KPH_TO_MS  # m/s in a straight line off the highways
 EXIT_TIME = 10.0  # s, keeps the route on the main road when a ramp is no quicker
 WATER_DETOUR = 900.0  # s, for a destination across the water from where the highway is left
+RAMP_DISTANCE = 350.0  # m
+LANE_GAIN_DISTANCE = 1000.0  # m
 TRUNK_PACE = 0.7  # of the limit, for traffic lights
 DEFAULT_SPEED = {'motorway': 90, 'trunk': 60, 'motorway_link': 50, 'trunk_link': 40}  # km/h
 
@@ -235,6 +238,50 @@ class HighwayMap:
         e.is_link and not edge.is_link, bool(refs) and not refs & set(e.ref.split(';')), abs(angle_diff(e.heading(), heading))))
     return self._main[edge]
 
+  def _main_road(self, edge: Edge, distance: float, reach: float) -> Iterator[tuple[Edge, Edge]]:
+    """Each piece of the main road from an edge on with the next one. distance: to the end of the first."""
+    while distance < reach and (main := self.main_branch(edge)) is not None:
+      yield edge, main
+      edge = main
+      distance += max(edge.length, 1.0)
+
+  def next_exit_left(self, edge: Edge, reach: float) -> bool:
+    for before, main in self._main_road(edge, 0.0, reach):
+      branches = self.branches(before)
+      if len(branches) > 1:
+        return branches[0] is not main and branches[-1] is main
+    return False
+
+  def ramps_near(self, match: Match) -> tuple[bool, bool]:
+    """Whether the lanes beside the car can differ from the map, on the left and on the right: exit lanes often open
+    later than on the map or earlier, and merge lanes run on."""
+    left = self.next_exit_left(match.edge, LANE_GAIN_DISTANCE)
+    right = any(self.branches(edge)[-1] is not main or main.lanes > edge.lanes
+                for edge, main in self._main_road(match.edge, match.edge.length - match.along, RAMP_DISTANCE))
+    edge, distance = match.edge, match.along
+    while distance < LANE_GAIN_DISTANCE and (joining := self.into[edge.start]):
+      right |= len(joining) > 1 and distance < RAMP_DISTANCE
+      before = min(joining, key=lambda e: e.is_link)
+      right |= edge.lanes > before.lanes and not left
+      edge = before
+      distance += edge.length
+    return left, right
+
+  def arrows_to(self, into: Edge) -> list[set[int]] | None:
+    """The lanes with an arrow to each branch, None unless every branch has one."""
+    branches = self.branches(into)
+    if not into.turns or not branches:
+      return None
+    main = next(i for i, e in enumerate(branches) if e is self.main_branch(into))
+    serves: list[set[int]] = [set() for _ in branches]
+    for lane, arrows in enumerate(into.turns):
+      for arrow in arrows.split(';'):
+        side = main
+        if not arrow.startswith('merge'):
+          side = 0 if arrow.endswith('left') else -1 if arrow.endswith('right') else main
+        serves[side].add(lane)
+    return serves if all(serves) else None
+
   def lanes_to(self, into: Edge, branch: Edge) -> set[int]:
     """Lanes of `into`, from the left, that lead to a branch. Empty when unknown."""
     branches = self.branches(into)
@@ -244,17 +291,8 @@ class HighwayMap:
     index = branches.index(branch)
     main = next(i for i, e in enumerate(branches) if e is self.main_branch(into))
 
-    if into.turns:
-      serves: list[set[int]] = [set() for _ in branches]
-      for lane, arrows in enumerate(into.turns):
-        for arrow in arrows.split(';'):
-          side = main
-          if not arrow.startswith('merge'):
-            side = 0 if arrow.endswith('left') else -1 if arrow.endswith('right') else main
-          serves[side].add(lane)
-      if all(serves):
-        return serves[index]
-
+    if serves := self.arrows_to(into):
+      return serves[index]
     if len(branches) > 2:
       return set()
     # no arrows: the branches' lane counts say how many lanes leave, and lanes that serve both are shared
