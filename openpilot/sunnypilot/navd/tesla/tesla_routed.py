@@ -6,7 +6,6 @@ answer is too long for Bluetooth, so this keeps asking, and tells the driver whe
 """
 import contextlib
 import math
-import os
 import signal
 import sys
 import time
@@ -18,7 +17,7 @@ from opendbc.car.vin import is_valid_vin
 from openpilot.cereal import messaging
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
-from openpilot.common.utils import atomic_write
+from openpilot.sunnypilot.navd.private_file import save
 from openpilot.sunnypilot.navd.tesla.link import CarLink, find_car, open_socket
 from openpilot.sunnypilot.navd.tesla.protocol import AnswerTooLong, Car, CarError, NotPaired, local_name, pair_request, pair_result, public_bytes
 
@@ -40,12 +39,6 @@ VIN_TIME = 3.0  # s
 POWER_MESSAGE, POWER_BUS = 0x221, 0
 POWER_ACCESSORY = 2  # the screen is on
 POWER_TIMEOUT = 60.0  # s without the message
-
-
-def save(path: str, data: bytes):
-  os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-  with atomic_write(path, "wb", overwrite=True) as f:  # only its owner can read it
-    f.write(data)
 
 
 def load_key() -> ec.EllipticCurvePrivateKey | None:

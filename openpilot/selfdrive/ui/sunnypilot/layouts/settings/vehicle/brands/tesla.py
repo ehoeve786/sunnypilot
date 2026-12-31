@@ -7,8 +7,13 @@ See the LICENSE.md file in the root directory for more details.
 from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.vehicle.brands.base import BrandSettings
 from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.sunnypilot.navd.home_link import load_link, remove_link, save_link
+from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr
+from openpilot.system.ui.sunnypilot.widgets.input_dialog import InputDialogSP
 from openpilot.system.ui.sunnypilot.widgets.list_view import button_item_sp, multiple_button_item_sp, toggle_item_sp
+from openpilot.system.ui.widgets import DialogResult
+from openpilot.system.ui.widgets.confirm_dialog import alert_dialog
 
 ROUTE_STATUS = {
   "route": lambda: tr("Route received"),
@@ -21,6 +26,13 @@ ROUTE_STATUS = {
   "no_car": lambda: tr("Car not found"),
   "no_vin": lambda: tr("Drive once first"),
   "no_answer": lambda: tr("The car doesn't answer"),
+}
+HOME_STATUS = {
+  "route": lambda: tr("Route received"),
+  "no_route": lambda: tr("Connected, no route set"),
+  "standby": lambda: tr("Using Bluetooth"),
+  "offline": lambda: tr("No answer from home"),
+  "idle": lambda: tr("Link set"),
 }
 
 
@@ -55,10 +67,40 @@ class TeslaSettings(BrandSettings):
       enabled=lambda: ui_state.tesla_route_status == "not_paired",
     )
     self.route_key_button.action_item.set_value(lambda: ROUTE_STATUS.get(ui_state.tesla_route_status or "", lambda: "")())
-    self.items = [self.coop_steering_toggle, self.mads_screen_button, self.distance_control_toggle, self.route_toggle, self.route_key_button]
+    self.home_toggle = toggle_item_sp(
+      tr("Route From Home Assistant (Beta)"),
+      tr("Reads the car's destination from your Home Assistant when Bluetooth doesn't have it, for the Highway Lane Guide."),
+      param="HomeRoute",
+    )
+    self.home_link_button = button_item_sp(
+      tr("Home Link"), lambda: tr("REMOVE") if self._has_link else tr("SET"),
+      tr("The link you made in Home Assistant, see tools/home_route. Anyone who has it can see where the car is going, but can't control anything. " +
+         "It's stored on this device only."),
+      callback=self._on_home_link,
+    )
+    self.home_link_button.action_item.set_value(lambda: HOME_STATUS.get(ui_state.home_route_status or "", lambda: "")())
+    self._has_link = load_link() is not None
+    self.items = [self.coop_steering_toggle, self.mads_screen_button, self.distance_control_toggle, self.route_toggle, self.route_key_button,
+                  self.home_toggle, self.home_link_button]
+
+  def _on_home_link(self):
+    if self._has_link:
+      remove_link()
+      self._has_link = False
+      return
+
+    def on_text(result: DialogResult, text: str):
+      if result != DialogResult.CONFIRM:
+        return
+      self._has_link = save_link(text)
+      if not self._has_link:
+        gui_app.push_widget(alert_dialog(tr("This link isn't complete.")))
+
+    InputDialogSP(tr("Home Link"), tr("From your Home Assistant"), callback=on_text, min_text_size=1).show()
 
   def update_settings(self):
     self.route_key_button.set_visible(ui_state.params.get_bool("TeslaRoute"))
+    self.home_link_button.set_visible(ui_state.params.get_bool("HomeRoute"))
 
     coop_steering_desc = (
       f"{tr('Converts light steering input into steering-wheel rotation.')}<br>" +

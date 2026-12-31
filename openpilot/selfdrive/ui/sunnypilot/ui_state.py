@@ -67,6 +67,7 @@ class UIStateSP:
     self.road_name_toggle: bool = False
     self.highway_lane_guide: bool = False
     self.tesla_route_status: str | None = None
+    self.home_route_status: str | None = None
     self.rocket_fuel: bool = False
     self.speed_limit_mode = None
     self.standstill_timer: bool = False
@@ -157,6 +158,7 @@ class UIStateSP:
     self.road_name_toggle = self.params.get_bool("RoadNameToggle")
     self.highway_lane_guide = self.params.get_bool("HighwayLaneGuide")
     self.tesla_route_status = self.params.get("TeslaRouteStatus")
+    self.home_route_status = self.params.get("HomeRouteStatus")
     self.rocket_fuel = self.params.get_bool("RocketFuel")
     self.speed_limit_mode = self.params.get("SpeedLimitMode", return_default=True)
     self.standstill_timer = self.params.get_bool("StandstillTimer")
