@@ -102,6 +102,14 @@ def setup_interfaces(CI: CarInterfaceBase, params: Params | None = None) -> None
   # STATSLOGSP.raw('sunnypilot_params.car_params_sp', CP_SP.to_dict()) # https://github.com/sunnypilot/opendbc/pull/361
 
 
+def read_turn_signal_request(CI: CarInterfaceBase, params: Params) -> None:
+  turn_signal = getattr(CI.CC, "turn_signal", None)
+  if turn_signal is not None and (request := params.get("TeslaTurnSignalRequest")) is not None:
+    params.remove("TeslaTurnSignalRequest")
+    if CI.CC.frame > 0:  # the controller runs, a press before that is dropped
+      turn_signal.commands.append(request)
+
+
 def initialize_params(params) -> list[dict[str, Any]]:
   keys: list = []
 
@@ -120,6 +128,7 @@ def initialize_params(params) -> list[dict[str, Any]]:
   keys.extend([
     "TeslaCoopSteering",
     "TeslaMadsScreenButton",
+    "TeslaTurnSignalTest",
   ])
 
   # toyota

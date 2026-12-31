@@ -479,6 +479,9 @@ struct CarStateSP @0xb86e6369214c01c8 {
   lcGated @22 :Bool;
   lcLeftOk @23 :Bool;
   lcRightOk @24 :Bool;
+  # Tesla turn signal test
+  turnSignalSide @25 :UInt8;  # ours: 0 none, 1 left, 2 right
+  turnSignalStatus @26 :UInt8;  # Status in opendbc's turn_signal.py
 }
 
 struct LiveMapDataSP @0xf416ec09499d9d19 {

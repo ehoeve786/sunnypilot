@@ -4,6 +4,7 @@ Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+from opendbc.sunnypilot.car.tesla.turn_signal import Request, Status
 from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.vehicle.brands.base import BrandSettings
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -11,8 +12,9 @@ from openpilot.sunnypilot.navd.home_link import load_link, remove_link, save_lin
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.sunnypilot.widgets.input_dialog import InputDialogSP
-from openpilot.system.ui.sunnypilot.widgets.list_view import button_item_sp, multiple_button_item_sp, toggle_item_sp
+from openpilot.system.ui.sunnypilot.widgets.list_view import button_item_sp, dual_button_item_sp, multiple_button_item_sp, toggle_item_sp
 from openpilot.system.ui.widgets import DialogResult
+from openpilot.system.ui.widgets.button import ButtonStyle
 from openpilot.system.ui.widgets.confirm_dialog import ConfirmDialog, alert_dialog
 
 ROUTE_STATUS = {
@@ -33,6 +35,21 @@ HOME_STATUS = {
   "standby": lambda: tr("Using Bluetooth"),
   "offline": lambda: tr("No answer from home"),
   "idle": lambda: tr("Link set"),
+}
+TURN_SIGNAL_STATUS = {
+  Status.OFF: lambda: tr("Off"),
+  Status.WAITING: lambda: tr("Waiting for the lamp"),
+  Status.ON: lambda: tr("Left lamp on") if ui_state.sm["carStateSP"].turnSignalSide == Request.LEFT else tr("Right lamp on"),
+  Status.NOT_READY: lambda: tr("Only in Park and not engaged"),
+  Status.BUSY: lambda: tr("A signal is already on"),
+  Status.LOCKED: lambda: tr("Try again in 15 seconds"),
+  Status.STALK: lambda: tr("The stalk took over"),
+  Status.CAR: lambda: tr("The car took over"),
+  Status.TIMEOUT: lambda: tr("Off after 10 seconds"),
+  Status.NO_LAMP: lambda: tr("The lamp didn't come on"),
+  Status.STILL_ON: lambda: tr("Still on: use the stalk"),
+  Status.FAULT: lambda: tr("The car reported a fault"),
+  Status.NO_DATA: lambda: tr("No data from the car"),
 }
 
 
@@ -79,10 +96,45 @@ class TeslaSettings(BrandSettings):
       callback=self._on_home_link,
     )
     self.home_link_button.action_item.set_value(lambda: HOME_STATUS.get(ui_state.home_route_status or "", lambda: "")())
+    self.turn_signal_toggle = toggle_item_sp(
+      tr("Turn Signal Test"),
+      tr("Lets you switch the turn signals on and off from this screen, in Park only. It ends after 10 seconds, and the stalk always wins. " +
+         "If this device stops while a signal is on, use the stalk to end it. Can be changed while the vehicle is off."),
+      enabled=ui_state.is_offroad,
+      param="TeslaTurnSignalTest",
+    )
+    self.turn_signal_buttons = dual_button_item_sp(
+      tr("Left"), tr("Right"),
+      left_callback=lambda: self._request_turn_signal(Request.LEFT),
+      right_callback=lambda: self._request_turn_signal(Request.RIGHT),
+    )
+    for button in (self.turn_signal_buttons.action_item.left_button, self.turn_signal_buttons.action_item.right_button):
+      button.set_button_style(ButtonStyle.NORMAL)
+      button.set_enabled(lambda: self._turn_signal_test_on() and ui_state.sm["carStateSP"].turnSignalSide == Request.NONE)
+    self.turn_signal_cancel = button_item_sp(
+      tr("Turn Signal"), tr("CANCEL"),
+      callback=lambda: self._request_turn_signal(Request.CANCEL),
+      enabled=lambda: self._turn_signal_test_on() and ui_state.sm["carStateSP"].turnSignalSide != Request.NONE,
+    )
+    self.turn_signal_cancel.action_item.set_value(self._turn_signal_status)
     self._has_link = load_link() is not None
     self._typed_link = ""
     self.items = [self.coop_steering_toggle, self.mads_screen_button, self.distance_control_toggle, self.route_toggle, self.route_key_button,
-                  self.home_toggle, self.home_link_button]
+                  self.home_toggle, self.home_link_button, self.turn_signal_toggle, self.turn_signal_buttons, self.turn_signal_cancel]
+
+  @staticmethod
+  def _request_turn_signal(request: Request):
+    ui_state.params.put("TeslaTurnSignalRequest", int(request))
+
+  @staticmethod
+  def _turn_signal_test_on() -> bool:
+    return (ui_state.started and ui_state.received_since_started("carStateSP") and
+            ui_state.CP_SP is not None and bool(ui_state.CP_SP.flags & TeslaFlagsSP.TURN_SIGNAL_TEST))
+
+  def _turn_signal_status(self) -> str:
+    if not self._turn_signal_test_on():
+      return tr("Only with the car on")
+    return TURN_SIGNAL_STATUS.get(ui_state.sm["carStateSP"].turnSignalStatus, lambda: "")()
 
   def _on_home_link(self):
     def on_remove(result: DialogResult):
@@ -132,6 +184,11 @@ class TeslaSettings(BrandSettings):
 
     has_vehicle_bus = ui_state.CP_SP is not None and bool(ui_state.CP_SP.flags & TeslaFlagsSP.HAS_VEHICLE_BUS)
     self.mads_screen_button.set_visible(has_vehicle_bus)
+
+    self.turn_signal_toggle.set_visible(has_vehicle_bus)
+    turn_signal_test = has_vehicle_bus and ui_state.params.get_bool("TeslaTurnSignalTest")
+    self.turn_signal_buttons.set_visible(turn_signal_test)
+    self.turn_signal_cancel.set_visible(turn_signal_test)
 
     mads_screen_button_desc = (
       f"{tr('Use a multi-finger press on the infotainment screen to toggle MADS.')} " +

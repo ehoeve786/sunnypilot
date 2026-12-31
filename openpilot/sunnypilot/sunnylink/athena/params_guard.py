@@ -30,6 +30,8 @@ BLOCKED_PARAMS = {
   "SunnylinkEnabled",  # Only on the device, after its consent page
   "TeslaRoute",  # Reads the car over Bluetooth
   "TeslaRoutePair",  # Adds a key to the car
+  "TeslaTurnSignalRequest",  # Switches the car's turn signals
+  "TeslaTurnSignalTest",
 }
 
 
