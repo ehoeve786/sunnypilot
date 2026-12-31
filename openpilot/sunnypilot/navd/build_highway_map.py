@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """Pack an OpenStreetMap export of highways into highway_map.json.gz.
 
-Input: Overpass JSON ("out geom tags") of motorway, trunk and their links, or a trimmed list of {id, t: tags, g: [[lat, lon], ...]}.
+Input: Overpass JSON ("out geom tags") of motorway, trunk and their links, or a trimmed list of {t: tags, g: [[lat, lon], ...]}.
 """
 import argparse
 import gzip
 import json
+from collections import Counter
 from itertools import pairwise
+
+import numpy as np
+
+from openpilot.sunnypilot.navd.highway_map import METERS_PER_DEGREE, node_uses
 
 # Rough centerlines of the water around Vancouver, as (latitude, longitude). The route estimate avoids crossing them off the highways.
 WATER = (
@@ -17,6 +22,9 @@ WATER = (
   ((49.33, -123.30), (49.315, -123.138), (49.3, -123.09), (49.296, -123.025), (49.3, -122.95), (49.29, -122.87)),  # Burrard Inlet
 )
 LICENSE = "© OpenStreetMap contributors, Open Database License 1.0 (https://www.openstreetmap.org/copyright)"
+
+PRECISION = 1e-5  # deg, about 1 m
+TOLERANCE = 0.5  # m, points closer to the line between their neighbors are left out
 
 
 def is_oneway(tags: dict) -> bool:
@@ -35,13 +43,46 @@ def lane_tags(tags: dict, direction: str) -> tuple[int, str]:
   return int(lanes) if lanes and lanes.isdecimal() else 0, turns
 
 
-def pack(ways: list[dict]) -> list[list]:
+def simplify(points: np.ndarray, fixed: list[int]) -> np.ndarray:
+  """Leave out the points that hardly bend the road. fixed: the ones to keep, first and last included."""
+  local = points * METERS_PER_DEGREE * [1.0, np.cos(np.radians(points[0, 0]))]
+  keep = set(fixed)
+  stack = list(pairwise(fixed))
+  while stack:
+    a, b = stack.pop()
+    if b - a < 2:
+      continue
+    (y, x), length = local[b] - local[a], np.hypot(*(local[b] - local[a]))
+    offsets = local[a + 1:b] - local[a]
+    distance = np.abs(offsets[:, 1] * y - offsets[:, 0] * x) / length if length > 0 else np.hypot(*offsets.T)
+    farthest = int(distance.argmax())
+    if distance[farthest] > TOLERANCE:
+      middle = a + 1 + farthest
+      keep.add(middle)
+      stack += [(a, middle), (middle, b)]
+  return points[sorted(keep)]
+
+
+def pack_points(roads: list[list]) -> list[list[int]]:
+  """Per road its (latitude, longitude) points as steps of PRECISION. Points where roads meet are kept."""
+  lines = [tuple(map(tuple, road)) for road in roads]
+  uses = node_uses(lines)
   packed = []
+  for points in lines:
+    fixed = [i for i, p in enumerate(points) if i in (0, len(points) - 1) or uses[p] > 1 or points.count(p) > 1]
+    steps = np.round(simplify(np.array(points), fixed) / PRECISION).astype(int)
+    packed.append(np.diff(steps, axis=0, prepend=[[0, 0]]).ravel().tolist())
+  return packed
+
+
+def pack(ways: list[dict]) -> list[list]:
+  """One list per property, which compresses better than one per road."""
+  roads, geometry = [], []
   for way in ways:
-    tags, geometry = way['t'], way['g']
+    tags, line = way['t'], way['g']
     if tags.get('oneway') == 'reversible':
       continue  # the direction depends on the hour
-    forward, backward = ('forward', geometry), ('backward', geometry[::-1])
+    forward, backward = ('forward', line), ('backward', line[::-1])
     if tags.get('oneway') == '-1':
       directions = [backward]
     else:
@@ -50,14 +91,12 @@ def pack(ways: list[dict]) -> list[list]:
     speed = tags.get('maxspeed', '')
     for direction, points in directions:
       lanes, turns = lane_tags(tags, direction)
-      flat = [round(c * 1e6) for c in points[0]]
-      for a, b in pairwise(points):
-        flat += [round(b[0] * 1e6) - round(a[0] * 1e6), round(b[1] * 1e6) - round(a[1] * 1e6)]
-      packed.append([way['id'], tags['highway'], lanes, turns, int(speed) if speed.isdecimal() else 0,
+      geometry.append(points)
+      roads.append([tags['highway'], lanes, turns, int(speed) if speed.isdecimal() else 0,
                      tags.get('ref') or tags.get('name', ''), tags.get('junction:ref', ''),
                      tags.get('destination') or tags.get('destination:street') or tags.get('destination:ref', ''),
-                     hov[0] == 'designated' and len(hov) == lanes, flat])
-  return packed
+                     hov[0] == 'designated' and len(hov) == lanes])
+  return [list(column) for column in zip(*roads, strict=True)] + [pack_points(geometry)]
 
 
 if __name__ == "__main__":
@@ -69,7 +108,7 @@ if __name__ == "__main__":
   with open(args.export) as f:
     data = json.load(f)
   if isinstance(data, dict):
-    data = [{'id': e['id'], 't': e['tags'], 'g': [[p['lat'], p['lon']] for p in e['geometry']]} for e in data['elements'] if e['type'] == 'way']
-  out = {'license': LICENSE, 'date': args.date, 'water': WATER, 'ways': pack(data)}
+    data = [{'t': e['tags'], 'g': [[p['lat'], p['lon']] for p in e['geometry']]} for e in data['elements'] if e['type'] == 'way']
+  out = {'license': LICENSE, 'date': args.date, 'water': WATER, 'precision': PRECISION, 'ways': pack(data)}
   with open(args.output, 'wb') as f:
     f.write(gzip.compress(json.dumps(out, ensure_ascii=False, separators=(',', ':')).encode(), mtime=0))

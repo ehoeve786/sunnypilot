@@ -4,7 +4,7 @@ import heapq
 import json
 import math
 import os
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 from itertools import pairwise
 
@@ -28,6 +28,11 @@ DEFAULT_SPEED = {'motorway': 90, 'trunk': 60, 'motorway_link': 50, 'trunk_link':
 
 def angle_diff(a: float, b: float) -> float:
   return (a - b + 180) % 360 - 180
+
+
+def node_uses(lines: list[tuple]) -> Counter:
+  """In how many roads each point is, with both directions of a road as one."""
+  return Counter(node for line in {min(line, line[::-1]) for line in lines} for node in set(line))
 
 
 def crosses(points: np.ndarray, goal: np.ndarray, starts: np.ndarray, ends: np.ndarray) -> np.ndarray:
@@ -102,25 +107,22 @@ class HighwayMap:
   def __init__(self, path: str = MAP_PATH):
     with gzip.open(path) as f:
       data = json.load(f)
-    ways = data['ways']
-    self.origin = (ways[0][-1][0] * 1e-6, ways[0][-1][1] * 1e-6)
+    ways = list(zip(*data['ways'], strict=True))
+    nodes = [np.cumsum(np.reshape(way[-1], (-1, 2)), axis=0) for way in ways]
+    self.origin = tuple((nodes[0][0] * data['precision']).tolist())
     self.scale = METERS_PER_DEGREE * np.array([math.cos(math.radians(self.origin[0])), 1.0])
 
-    nodes = [np.cumsum(np.reshape(way[-1], (-1, 2)), axis=0) for way in ways]
-    uses: dict[tuple[int, int], set[int]] = defaultdict(set)
-    for way, points in zip(ways, nodes, strict=True):
-      for node in points.tolist():
-        uses[tuple(node)].add(way[0])
+    uses = node_uses([tuple(map(tuple, points.tolist())) for points in nodes])
 
     self._branches: dict[Edge, list[Edge]] = {}
     self._main: dict[Edge, Edge | None] = {}
     self.edges: list[Edge] = []
     self.out: dict[tuple[int, int], list[Edge]] = defaultdict(list)
     self.into: dict[tuple[int, int], list[Edge]] = defaultdict(list)
-    for (_, road, lanes, turns, speed, ref, exit_ref, destination, hov, _), points in zip(ways, nodes, strict=True):
+    for (road, lanes, turns, speed, ref, exit_ref, destination, hov, _), points in zip(ways, nodes, strict=True):
       keys = [tuple(p) for p in points.tolist()]
-      cuts = [i for i, key in enumerate(keys) if i in (0, len(keys) - 1) or len(uses[key]) > 1]
-      local = self.to_local(points[:, 0] * 1e-6, points[:, 1] * 1e-6)
+      cuts = [i for i, key in enumerate(keys) if i in (0, len(keys) - 1) or uses[key] > 1]
+      local = self.to_local(*(points * data['precision']).T)
       arrows = turns.split('|') if turns else []
       for a, b in pairwise(cuts):
         edge = Edge(road, lanes, arrows if len(arrows) == lanes else [], speed or DEFAULT_SPEED[road], ref, exit_ref, destination, hov,
