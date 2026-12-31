@@ -45,7 +45,9 @@ def turn_text(guide) -> str:
   """The lanes for the turn and which way to go after it."""
   targets = set(guide.targetLanes)
   side = side_of(targets, len(guide.lanes)) if targets else guide.turn
-  if side is None:
+  if targets and len(targets) == len(guide.lanes):
+    text = tr("Any lane")
+  elif side is None:
     text = tr("Use the green lanes")
   elif len(targets) > 1:
     text = (tr("{} left lanes") if side == LEFT else tr("{} right lanes")).format(len(targets))
@@ -84,12 +86,14 @@ def draw_arrow(x: float, y: float, lane: str, color: rl.Color):
   rl.draw_line_ex(rl.Vector2(x, y + 24), rl.Vector2(x, y + top), STEM, color)
   for way in ways:
     if way == STRAIGHT:
-      rl.draw_triangle(rl.Vector2(x, y + top - HEAD), rl.Vector2(x - HEAD, y + top + 2), rl.Vector2(x + HEAD, y + top + 2), color)
+      corners = [rl.Vector2(x, y + top - HEAD), rl.Vector2(x - HEAD, y + top + 2), rl.Vector2(x + HEAD, y + top + 2)]
+      rl.draw_triangle_fan(corners, len(corners), color)
       continue
     base = x + way * BRANCH
     rl.draw_line_ex(rl.Vector2(x - way * STEM / 2, y), rl.Vector2(base, y), STEM, color)
     # raylib only fills triangles that go counterclockwise
-    rl.draw_triangle(rl.Vector2(base + way * HEAD, y), rl.Vector2(base, y - way * HEAD), rl.Vector2(base, y + way * HEAD), color)
+    corners = [rl.Vector2(base + way * HEAD, y), rl.Vector2(base, y - way * HEAD), rl.Vector2(base, y + way * HEAD)]
+    rl.draw_triangle_fan(corners, len(corners), color)
 
 
 class StreetGuideRenderer(Widget):

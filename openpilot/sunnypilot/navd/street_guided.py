@@ -2,8 +2,9 @@
 """Publishes the city lane guide for the screen. Nothing that drives the car reads it."""
 import ctypes
 
+from opendbc.car.structs import car
+
 import openpilot.cereal.messaging as messaging
-from openpilot.cereal import car
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.sunnypilot.navd.street_guide import StreetGuidance, StreetGuide

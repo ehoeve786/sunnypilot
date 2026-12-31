@@ -19,6 +19,7 @@ ROADS = ('motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified'
          'motorway_link', 'trunk_link', 'primary_link', 'secondary_link', 'tertiary_link')
 RANK = tuple(ROADS.index(road.removesuffix('_link')) for road in ROADS)  # lower is a bigger road
 SECONDARY = ROADS.index('secondary')
+SLIP_LANES, MAX_SLIP_LANE = ('primary_link', 'secondary_link', 'tertiary_link'), 150.0  # m
 SPEED = (90, 55, 38, 36, 32, 23, 18, 8, 50, 40, 30, 30, 25)  # km/h per road, with the usual traffic
 LIGHT, STOP = 1, 2  # what stands at the end of a road
 
@@ -47,6 +48,7 @@ class StreetMatch:
   edge: int
   along: float  # m from the start of the edge
   offset: float  # m from its centerline
+  heading: float  # deg, of the street there
   cost: float
 
 
@@ -58,11 +60,12 @@ class StreetMap:
     for name in sorted(glob.glob(os.path.join(path, '*.part'))):
       with open(name, 'rb') as f:
         parts.append(f.read())
-    data = json.loads(lzma.decompress(b''.join(parts)))
+    packed = json.loads(lzma.decompress(b''.join(parts)))
+    self.names: list[str] = packed.pop('names')
+    self._turn_table: list[list[str]] = [turns.split('|') if turns else [] for turns in packed.pop('turns')]
     # the lists take several times the memory of arrays
-    data = {key: np.array(value, dtype=np.int32) if key not in ('license', 'date', 'names', 'turns') else value for key, value in data.items()}
-    self.names: list[str] = data['names']
-    self._turn_table = [turns.split('|') if turns else [] for turns in data['turns']]
+    data = {key: np.array(value, dtype=np.int32) for key, value in packed.items() if isinstance(value, list)}
+    del packed
     junctions = np.cumsum(data['junctions'].T, axis=0) * PRECISION
     self.origin = tuple(junctions[0].tolist())
     self.scale = METERS_PER_DEGREE * np.array([math.cos(math.radians(self.origin[0])), 1.0])
@@ -173,6 +176,10 @@ class StreetMap:
     share = np.clip(((point - start) * step).sum(axis=1) / length ** 2, 0, 1)
     return self._along[segments] + share * length, np.hypot(*(start + share[:, None] * step - point).T)
 
+  def is_slip_lane(self, edge: int) -> bool:
+    """A short link that is all part of one turn."""
+    return ROADS[self.road[edge]] in SLIP_LANES and self.length[edge] < MAX_SLIP_LANE
+
   def near(self, point: np.ndarray, heading: float) -> list[StreetMatch]:
     """The streets around a position, best first."""
     cell = self._cell(*np.floor(point / CELL).astype(int))
@@ -182,14 +189,16 @@ class StreetMap:
     along, offset = self._project(found, point)
     best: dict[int, StreetMatch] = {}
     for backward in (0, 1):
-      angle = np.abs(angle_diff(self._headings[found] + 180 * backward, heading))
+      along_street = (self._headings[found] + 180 * backward) % 360
+      angle = np.abs(angle_diff(along_street, heading))
       usable = (offset < MATCH_DISTANCE) & (angle < MATCH_ANGLE) & self.usable[2 * self._owner[found] + backward]
       cost = offset + angle * ANGLE_COST
       for i in np.flatnonzero(usable):
         road = int(self._owner[found[i]])
         edge = 2 * road + backward
         if edge not in best or cost[i] < best[edge].cost:
-          best[edge] = StreetMatch(edge, self.length[edge] - float(along[i]) if backward else float(along[i]), float(offset[i]), float(cost[i]))
+          best[edge] = StreetMatch(edge, self.length[edge] - float(along[i]) if backward else float(along[i]), float(offset[i]),
+                                   float(along_street[i]), float(cost[i]))
     return sorted(best.values(), key=lambda m: m.cost)
 
   def following(self, edge: int) -> list[tuple[int, float]]:

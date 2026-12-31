@@ -14,7 +14,7 @@ from itertools import pairwise
 import numpy as np
 
 from openpilot.sunnypilot.navd.build_highway_map import LICENSE, is_oneway, lane_tags, simplify
-from openpilot.sunnypilot.navd.highway_map import node_uses
+from openpilot.sunnypilot.navd.highway_map import METERS_PER_DEGREE, node_uses
 from openpilot.sunnypilot.navd.lane_arrows import BUS
 from openpilot.sunnypilot.navd.street_map import LIGHT, PRECISION, ROADS, STOP
 
@@ -23,7 +23,13 @@ TILE = 0.01  # deg, roads are sorted by tile because neighbors compress well tog
 CLOSED = ('no', 'private')
 SIGNS = {'traffic_signals': LIGHT, 'stop': STOP}
 
+STOP_LINE = 30.0  # m from the junction, where a light or sign without a direction counts for it
+
 Point = tuple[float, float]
+
+
+def distance(a: Point, b: Point) -> float:
+  return float(np.hypot(a[0] - b[0], (a[1] - b[1]) * np.cos(np.radians(a[0])))) * METERS_PER_DEGREE
 
 
 def is_open(tags: dict) -> bool:
@@ -107,9 +113,11 @@ def pack(elements: list[dict]) -> dict:
       columns[f'lanes_{direction}'].append(lanes)
       columns[f'turns_{direction}'].append(tables['turns'].setdefault(turns, len(tables['turns'])))
       flags = 0
+      junction = line[0] if backward else line[-1]
       for point in line[1:] if not backward else line[:-1]:
         sign = signs.get(point, {})
-        if sign.get('direction', sign.get('traffic_signals:direction', direction)) in (direction, 'both'):
+        near = direction if distance(point, junction) < STOP_LINE else ''
+        if (sign.get('direction') or sign.get('traffic_signals:direction', near)) in (direction, 'both'):
           flags |= SIGNS.get(sign.get('highway', ''), 0)
       columns[f'signs_{direction}'].append(flags)
       if not (backward and oneway):

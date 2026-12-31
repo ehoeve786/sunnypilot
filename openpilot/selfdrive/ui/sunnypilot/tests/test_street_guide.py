@@ -26,6 +26,7 @@ class TestStreetGuideRenderer(OpenpilotTestCase):
       (guide(RIGHT, [UNKNOWN] * 3, [2]), "Right lane"),
       (guide(LEFT, ['left', 'left;through', ''], [0, 1]), "2 left lanes"),
       (guide(RIGHT, ['', 'right', BUS], [1]), "Use the green lanes"),
+      (guide(RIGHT, ['right', 'right'], [0, 1]), "Any lane"),
       (guide(RIGHT, ['', 'right'], [1], then=LEFT), "Right lane, then left"),
     ):
       with self.subTest(text):
@@ -49,11 +50,11 @@ class TestStreetGuideRenderer(OpenpilotTestCase):
 
   def test_arrows_are_filled(self):
     for lane, count in (('left', 1), ('left;through;right', 3), ('slight_right', 1), ('', 1), (BUS, 0), (UNKNOWN, 0)):
-      with self.subTest(lane), mock.patch.object(street_guide.rl, 'draw_line_ex'), mock.patch.object(street_guide.rl, 'draw_triangle') as triangle:
+      with self.subTest(lane), mock.patch.object(street_guide.rl, 'draw_line_ex'), mock.patch.object(street_guide.rl, 'draw_triangle_fan') as triangle:
         draw_arrow(100, 100, lane, rl.WHITE)
         self.assertEqual(triangle.call_count, count)
         for call in triangle.call_args_list:
-          a, b, c, _ = call.args
+          a, b, c = call.args[0]
           self.assertLess((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x), 0)  # raylib leaves out the others
 
   def test_shown_only_with_a_guide(self):

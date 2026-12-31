@@ -115,6 +115,7 @@ class LaneFinder:
 
   def reset(self):
     self._lanes = None
+    self._centers.clear()
     self.lane = None
 
   def update(self, lanes: Lanes, view: View | None, offer: tuple[int, int], speed: float, dt: float):

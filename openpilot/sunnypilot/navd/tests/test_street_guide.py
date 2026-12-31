@@ -49,6 +49,17 @@ CITY = [
   sign(1004, 'traffic_signals', 2, 1),
 ]
 
+# A road that crosses one with two carriageways, has a slip lane further on and then bends
+BIG_CITY = [
+  way(1, 'Long Road', [(0, 0), (0, 1), (0, 1.05), (0, 2), (0, 3), (0.5, 3.1), (1, 3.1)], oneway='yes', **{'turn:lanes': 'left|through|right'}),
+  way(2, 'Boulevard', [(-1, 1), (0, 1), (1, 1)], oneway='yes'),
+  way(3, 'Boulevard', [(1, 1.05), (0, 1.05), (-1, 1.05)], oneway='yes'),
+  way(4, '', [(0, 2), (0.1, 2.3), (0.35, 2.5)], oneway='yes', highway='secondary_link'),
+  way(5, 'East Road', [(0.35, 2.5), (1.5, 2.5)]),
+  way(6, 'Side Street', [(1, 3.1), (1, 4)]),
+  sign(1001, 'traffic_signals', 0, 1), sign(1002, 'traffic_signals', 0, 1.05), sign(1003, 'traffic_signals', 1, 3.1),
+]
+
 
 class City(StreetMap):
   def __init__(self, elements=CITY):
@@ -86,6 +97,12 @@ class TestStreetMap(OpenpilotTestCase):
     self.assertEqual(self.map.signs[self.map.on(1, 1.5, 0)], 0)  # it's for the other direction
     self.assertEqual(self.map.signs[self.map.on(1.5, 2, 270)], STOP)
 
+  def test_light_at_the_stop_line(self):
+    # it stands 20 m before the first corner, on a street that has none at the other end
+    city = City([way(1, 'Main Street', [(0, 0), (0, 0.9), (0, 1)]), way(2, 'Cross Street', [(-1, 1), (0, 1), (1, 1)]), sign(9, 'traffic_signals', 0, 0.9)])
+    self.assertEqual(city.signs[city.on(0, 0.5, 0)], LIGHT)
+    self.assertEqual(city.signs[city.on(0, 0.5, 180)], 0)
+
   def test_private_roads_are_left_out(self):
     self.assertFalse(self.map.near(self.map.to_local(*place(-0.5, 1)), 270))
 
@@ -93,7 +110,7 @@ class TestStreetMap(OpenpilotTestCase):
     goals = city.goals(*place(*end))
     match = city.near(city.to_local(*place(*start[:2])), start[2])[0]
     path = city.route(match, goals, city.times_to(goals, match.edge))
-    self.assertIsNotNone(path)
+    assert path is not None
     names = [city.names[city.name[edge]] for edge in path]
     return [name for i, name in enumerate(names) if i == 0 or name != names[i - 1]]
 
@@ -124,8 +141,9 @@ class TestStreetGuide(OpenpilotTestCase):
     super().setUpClass()
     cls.map = City()
 
-  def drive(self, start: tuple[float, float], end: tuple[float, float], destination: tuple[float, float] | None = None) -> list[StreetGuidance | None]:
-    guide = StreetGuide(self.map)
+  def drive(self, start: tuple[float, float], end: tuple[float, float], destination: tuple[float, float] | None = None,
+            city: StreetMap | None = None) -> list[StreetGuidance | None]:
+    guide = StreetGuide(city or self.map)
     guide.set_destination(place(*destination) if destination is not None else None)
     east, north = np.subtract(end, start)
     bearing = float(np.degrees(np.arctan2(east, north)))
@@ -165,6 +183,38 @@ class TestStreetGuide(OpenpilotTestCase):
     last = self.drive((0, 0.2), (0, 0.8), (0.8, 3))[-1]
     assert last is not None
     self.assertEqual((last.turn, last.target), (STRAIGHT, {1}))
+
+  def test_light_with_another_way_there(self):
+    # turning left here takes about as long as at the next corner
+    last = self.drive((0, 1.2), (0, 1.8), (1.9, 3.5))[-1]
+    assert last is not None
+    self.assertEqual((last.turn, last.target, last.next_turn), (STRAIGHT, set(), STRAIGHT))
+
+  def test_turn_onto_the_second_carriageway(self):
+    last = self.drive((0, 0.2), (0, 0.9), (-0.8, 1.05), City(BIG_CITY))[-1]
+    assert last is not None
+    self.assertEqual((last.street, last.turn, last.target), ('Boulevard', LEFT, {0}))
+    self.assertAlmostEqual(last.distance, 0.1 * BLOCK, delta=5)
+
+  def test_slip_lane(self):
+    last = self.drive((0, 1.2), (0, 1.9), (1.3, 2.5), City(BIG_CITY))[-1]
+    assert last is not None
+    self.assertEqual((last.street, last.turn, last.target), ('East Road', RIGHT, {2}))
+
+  def test_bus_lane_is_never_the_one_to_turn_from(self):
+    city = City([way(1, 'Main Street', [(0, 0), (0, 1), (0, 2)], oneway='yes', **{'turn:lanes': 'through|through', 'bus:lanes': 'yes|designated'}),
+                 way(2, 'Cross Street', [(0, 1), (1, 1)])])
+    last = self.drive((0, 0.2), (0, 0.9), (0.8, 1), city)[-1]
+    assert last is not None
+    self.assertEqual((last.turn, last.lanes, last.target), (RIGHT, ['through', BUS], {0}))
+
+  def test_creeping_along_a_bend(self):
+    guide = StreetGuide(City(BIG_CITY))
+    for north in np.arange(2.2, 3, 0.01):
+      guide.update(*place(0, north), 0, SPEED, DT)
+    for east in np.arange(0, 0.95, 0.01):
+      guide.update(*place(east, 3 + min(east, 0.5) / 5), 85, SPEED if east < 0.8 else 2.0, DT)
+    self.assertIsNotNone(guide.guidance(2.0))
 
   def test_blank_without_a_position(self):
     guide = StreetGuide(self.map)
@@ -253,6 +303,14 @@ class TestLaneFinder(OpenpilotTestCase):
     self.assertIsNone(finder.lane)
     finder.update(TWOWAY, None, NO_OFFER, SPEED, DT)
     self.assertLess(finder._belief.max(), CERTAIN)
+
+  def test_forgets_the_lines_of_the_last_junction(self):
+    finder = self.find(ONEWAY, look(1, 1, center=-1.0), BOTH)
+    finder.reset()
+    fresh = LaneFinder()
+    for each in (finder, fresh):
+      each.update(ONEWAY, look(1, 1, center=0.6), BOTH, SPEED, DT)
+    self.assertEqual(finder._belief.tolist(), fresh._belief.tolist())
 
   def test_probabilities(self):
     result = probabilities(seen(ONEWAY, look(1, 1), BOTH))
