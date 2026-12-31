@@ -56,6 +56,8 @@ TURN_SIGNAL_STATUS = {
 class TeslaSettings(BrandSettings):
   def __init__(self):
     super().__init__()
+    self._has_link = load_link() is not None
+    self._typed_link = ""
     self.coop_steering_toggle = toggle_item_sp(tr("Cooperative Steering"), "", param="TeslaCoopSteering")
     self.mads_screen_button = multiple_button_item_sp(
       title=lambda: tr("MADS Screen Activation"),
@@ -117,8 +119,6 @@ class TeslaSettings(BrandSettings):
       enabled=lambda: self._turn_signal_test_on() and ui_state.sm["carStateSP"].turnSignalSide != Request.NONE,
     )
     self.turn_signal_cancel.action_item.set_value(self._turn_signal_status)
-    self._has_link = load_link() is not None
-    self._typed_link = ""
     self.items = [self.coop_steering_toggle, self.mads_screen_button, self.distance_control_toggle, self.route_toggle, self.route_key_button,
                   self.home_toggle, self.home_link_button, self.turn_signal_toggle, self.turn_signal_buttons, self.turn_signal_cancel]
 
