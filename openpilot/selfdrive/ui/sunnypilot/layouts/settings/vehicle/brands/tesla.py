@@ -48,10 +48,10 @@ class TeslaSettings(BrandSettings):
     )
     self.route_key_button = button_item_sp(
       tr("Car Key"), tr("ADD"),
-      tr("Asks the car to add a read-only key for this device. Turn the car on, press Add, tap your key card on the console " +
+      tr("Asks the car to add a read-only key for this device. Sit in the car with its screen on, press Add, tap your key card on the console " +
          "and confirm on the car's screen. Remove it in the car under Controls > Locks."),
       callback=lambda: ui_state.params.put_bool("TeslaRoutePair", True),
-      enabled=lambda: ui_state.started and ui_state.tesla_route_status == "not_paired",
+      enabled=lambda: ui_state.tesla_route_status == "not_paired",
     )
     self.route_key_button.action_item.set_value(lambda: ROUTE_STATUS.get(ui_state.tesla_route_status or "", lambda: "")())
     self.items = [self.coop_steering_toggle, self.mads_screen_button, self.distance_control_toggle, self.route_toggle, self.route_key_button]

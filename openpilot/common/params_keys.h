@@ -298,8 +298,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HighwayLaneGuide", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"TeslaRoute", {PERSISTENT, BOOL, "0"}},
     {"TeslaRouteAddress", {CLEAR_ON_MANAGER_START | DONT_LOG, STRING}},
-    {"TeslaRoutePair", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},
-    {"TeslaRouteStatus", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, STRING}},
+    {"TeslaRoutePair", {CLEAR_ON_MANAGER_START, BOOL}},
+    {"TeslaRouteStatus", {CLEAR_ON_MANAGER_START, STRING}},
 
     // Speed Limit
     {"SpeedLimitMode", {PERSISTENT | BACKUP, INT, "1"}},

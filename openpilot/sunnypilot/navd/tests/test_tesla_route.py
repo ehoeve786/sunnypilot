@@ -1,7 +1,9 @@
 import hashlib
 import hmac
+import os
 import socket
 import struct
+import tempfile
 import threading
 from types import SimpleNamespace
 from typing import Any
@@ -275,8 +277,10 @@ class TestRoute(OpenpilotTestCase):
     params = FakeParams()
     route = tesla_routed.Route(params)
     route.on_destination(SFU, 100.0)
+    params.remove("NavDestination")  # the comma went offroad on the way
     route.on_running(120.0)
     self.assertEqual(params.history, ["route"])
+    self.assertIsNotNone(params.get("NavDestination"))
     route.on_running(160.0)
     self.assertEqual(params.history, ["route", "missed"])
     self.assertIsNone(params.get("NavDestination"))
@@ -298,7 +302,7 @@ class TestReader(OpenpilotTestCase):
     monkeypatch.setattr(tesla_routed, "load_key", lambda: key)
     monkeypatch.setattr(tesla_routed, "create_key", lambda: CLIENT_KEY)
     params = FakeParams(**values)
-    return tesla_routed.Reader(params, VIN), params
+    return tesla_routed.Reader(params, VIN, SimpleNamespace(in_use=lambda: True)), params
 
   def test_reads(self, monkeypatch):
     tesla = FakeCar([None, SFU, "running", "running"])
@@ -340,11 +344,32 @@ class TestReader(OpenpilotTestCase):
       self.assertEqual(params.history, ["searching", status])
 
 
-class TestVin(OpenpilotTestCase):
-  def test_from_can(self, monkeypatch):
+class TestCarBus(OpenpilotTestCase):
+  def make(self, monkeypatch, *messages):
+    """Each message is (address, bus, data)."""
+    inbox = [SimpleNamespace(can=[SimpleNamespace(address=address, src=src, dat=data)]) for address, src, data in messages]
+    monkeypatch.setattr(tesla_routed.messaging, "sub_sock", lambda *args, **kwargs: None)
+    monkeypatch.setattr(tesla_routed.messaging, "recv_one_or_none", lambda sock: inbox.pop(0) if inbox else None)
+    return tesla_routed.CarBus()
+
+  def test_vin(self, monkeypatch):
     vin = VIN.encode()
     parts = [b"\x10" + bytes(4) + vin[:3], b"\x11" + vin[3:10], b"\x12" + vin[10:]]
-    messages = [SimpleNamespace(can=[SimpleNamespace(address=0x405, src=src, dat=part)]) for src in (0, 1) for part in parts]
-    monkeypatch.setattr(tesla_routed.messaging, "recv_one", lambda sock: messages.pop(0))
-    self.assertEqual(tesla_routed.read_vin(None), VIN)
-    self.assertEqual(messages, [])
+    monkeypatch.setattr(tesla_routed, "VIN_TIME", 0.1)
+    self.assertEqual(self.make(monkeypatch, *((0x405, 1, part) for part in parts)).read_vin(), VIN)
+    self.assertIsNone(self.make(monkeypatch, *((0x405, 0, part) for part in parts)).read_vin())
+
+  def test_only_with_someone_in_the_car(self, monkeypatch):
+    def power(state):
+      return 0x221, 0, bytes([state << 5]) + bytes(7)
+    bus = self.make(monkeypatch, power(1), power(2), (0x100, 0, bytes(8)), power(3), power(0))
+    self.assertEqual([bus.in_use() for _ in range(6)], [False, True, True, True, False, False])
+
+
+class TestVin(OpenpilotTestCase):
+  def test_keeps_the_last_one(self, monkeypatch):
+    with tempfile.TemporaryDirectory() as folder:
+      monkeypatch.setattr(tesla_routed, "VIN_PATH", f"{folder}/keys/vin")
+      silent, known = SimpleNamespace(read_vin=lambda: None), SimpleNamespace(read_vin=lambda: VIN)
+      self.assertEqual([tesla_routed.get_vin(bus) for bus in (silent, known, silent)], [None, VIN, VIN])
+      self.assertEqual(os.stat(f"{folder}/keys/vin").st_mode & 0o777, 0o600)

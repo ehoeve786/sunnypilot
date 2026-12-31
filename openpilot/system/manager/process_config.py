@@ -81,8 +81,9 @@ def highway_lane_guide(started: bool, params: Params, CP: car.CarParams) -> bool
   return started and params.get_bool("HighwayLaneGuide")
 
 def tesla_route(started: bool, params: Params, CP: car.CarParams) -> bool:
+  # also offroad: the route is often set before the first shift out of Park
   used = params.get_bool("HighwayLaneGuide") or params.get_bool("NavigationEnabled")
-  return started and used and CP.brand == "tesla" and params.get_bool("TeslaRoute") and params.get_bool("BluetoothAllowed")
+  return used and params.get_bool("TeslaRoute") and params.get_bool("BluetoothAllowed")
 
 def github_uploads(started: bool, params: Params, CP: car.CarParams) -> bool:
   return params.get_bool("GithubUploads")
@@ -114,7 +115,7 @@ def bluetooth_ready(started: bool, params: Params, CP: car.CarParams) -> bool:
   if not params.get_bool("BluetoothAllowed"):
     # once more after Bluetooth is turned off, to release the adapter it keeps attached between uses
     return params.get_bool("BluetoothEnabled")
-  if tesla_route(started, params, CP):
+  if params.get("TeslaRouteStatus") is not None:
     return True
   # bluetooth_manager moves on in this order, writing the next one before it clears the last: read them in the same order
   return (params.get("SunnylinkLocalConnectPhoneRequest") is not None or

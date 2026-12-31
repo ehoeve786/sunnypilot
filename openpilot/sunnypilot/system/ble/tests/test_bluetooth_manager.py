@@ -427,6 +427,7 @@ class TestGate(OpenpilotTestCase):
       ({"BluetoothAllowed": True, cp.REQUEST_KEY: {"seq": 1, "action": "open"}}, True),
       ({"BluetoothAllowed": True, cp.WINDOW_KEY: {"state": "starting"}}, True),
       ({"BluetoothAllowed": True, "SunnylinkLocalBleGrants": [{"spki": "x"}]}, True),
+      ({"BluetoothAllowed": True, "TeslaRouteStatus": "searching"}, True),
     ]
     for values, expected in cases:
       assert bluetooth_ready(False, cast(Params, FakeParams(values)), cast(car.CarParams, None)) == expected, values
