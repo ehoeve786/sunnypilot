@@ -259,7 +259,7 @@ class TestRoute(OpenpilotTestCase):
     self.assertEqual(params.get("NavDestination"), {"latitude": SFU[0], "longitude": SFU[1]})
     route.on_running(102.0)
     route.on_destination(None, 103.0)  # one odd answer
-    route.on_failure("no_car")
+    route.on_failure("no_car", 105.5)
     route.on_running(104.0)
     self.assertIsNotNone(params.get("NavDestination"))
     route.on_destination(None, 105.0)
@@ -287,6 +287,16 @@ class TestRoute(OpenpilotTestCase):
     route.on_running(160.0)
     self.assertEqual(params.history, ["route", "missed"])
     self.assertIsNone(params.get("NavDestination"))
+
+  def test_lost_connection(self):
+    params = FakeParams()
+    route = tesla_routed.Route(params)
+    route.on_destination(SFU, 100.0)
+    route.on_failure("no_car", 120.0)
+    self.assertIsNotNone(params.get("NavDestination"))
+    route.on_failure("no_car", 140.0)
+    self.assertIsNone(params.get("NavDestination"))
+    self.assertEqual(params.history, ["route", "no_car"])
 
   def test_leaves_a_destination_from_elsewhere(self):
     params = FakeParams()

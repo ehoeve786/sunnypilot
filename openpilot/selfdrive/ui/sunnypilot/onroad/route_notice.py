@@ -29,6 +29,13 @@ NOTICES = {  # by status: text and seconds
 }
 
 
+def notice_status(car: str | None, home: str | None) -> str | None:
+  if home == "route":
+    return "home"
+  # no need to ask for anything while home covers for Bluetooth
+  return None if home in ("no_route", "standby", "idle") and car != "route" else car
+
+
 class RouteNoticeRenderer(Widget):
   """Says for a moment whether the route set in the car was received."""
 
@@ -39,7 +46,7 @@ class RouteNoticeRenderer(Widget):
     self._until = 0.0
 
   def _update_state(self):
-    status = "home" if ui_state.home_route_status == "route" else ui_state.tesla_route_status
+    status = notice_status(ui_state.tesla_route_status, ui_state.home_route_status)
     if status != self._status:
       self._status = status
       self._until = time.monotonic() + NOTICES[self._status][1] if self._status in NOTICES else 0.0

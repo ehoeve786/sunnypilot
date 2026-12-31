@@ -82,7 +82,7 @@ class TestFile(OpenpilotTestCase):
   def test_bad_files(self):
     good = self.seal("49.25", "-122.875")
     for data, status, now in ((b"", 200, 1010.0), (b"<html>", 200, 1010.0), (good[:-1] + bytes([good[-1] ^ 1]), 200, 1010.0),
-                              (good, 404, 1010.0), (good, 200, 2000.0), (bytes(5000), 200, 1010.0), (self.seal("91", "0"), 200, 1010.0),
+                              (good, 404, 1010.0), (good, 200, 2000.0), (self.seal(), 200, 2000.0), (bytes(5000), 200, 1010.0), (self.seal("91", "0"), 200, 1010.0),
                               (self.seal("nan", "0"), 200, 1010.0)):
       with self.assertRaises(ValueError):
         self.read(data, status, now)

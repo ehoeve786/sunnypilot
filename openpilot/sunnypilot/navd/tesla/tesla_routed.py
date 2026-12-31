@@ -148,8 +148,9 @@ class Route:
       self._params.put("NavDestination", self._destination)  # a stop on the way cleared it
     self.set_status("route" if self._destination is not None else "missed")
 
-  def on_failure(self, status: str):
-    if self._destination is None:
+  def on_failure(self, status: str, now: float):
+    if self._destination is None or now - self._last_answer > MAX_GAP:
+      self.clear()
       self.set_status(status)
 
   def clear(self):
@@ -178,6 +179,7 @@ class Reader:
   def step(self):
     """One connection to the car, for as long as it lasts."""
     if self._phone_wanted():
+      self._route.on_failure("phone", time.monotonic())
       return
     pair = self._params.get_bool(PAIR_KEY)
     if not pair and (self._key is None or time.monotonic() < self._refused_until):
@@ -215,7 +217,7 @@ class Reader:
       self._params.remove(PAIR_KEY)
       self._vin = get_vin(self._bus) or self._vin  # the saved one can be another car's
       phone = (self._params.get("SunnylinkLocalBluetoothStatus") or {}).get("connected")
-      self._route.on_failure("no_answer" if connected else "phone" if phone else "no_car")
+      self._route.on_failure("no_answer" if connected else "phone" if phone else "no_car", time.monotonic())
 
   def _pair(self, link: CarLink):
     self._params.remove(PAIR_KEY)

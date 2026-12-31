@@ -13,7 +13,7 @@ from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.sunnypilot.widgets.input_dialog import InputDialogSP
 from openpilot.system.ui.sunnypilot.widgets.list_view import button_item_sp, multiple_button_item_sp, toggle_item_sp
 from openpilot.system.ui.widgets import DialogResult
-from openpilot.system.ui.widgets.confirm_dialog import alert_dialog
+from openpilot.system.ui.widgets.confirm_dialog import ConfirmDialog, alert_dialog
 
 ROUTE_STATUS = {
   "route": lambda: tr("Route received"),
@@ -80,23 +80,38 @@ class TeslaSettings(BrandSettings):
     )
     self.home_link_button.action_item.set_value(lambda: HOME_STATUS.get(ui_state.home_route_status or "", lambda: "")())
     self._has_link = load_link() is not None
+    self._typed_link = ""
     self.items = [self.coop_steering_toggle, self.mads_screen_button, self.distance_control_toggle, self.route_toggle, self.route_key_button,
                   self.home_toggle, self.home_link_button]
 
   def _on_home_link(self):
-    if self._has_link:
-      remove_link()
-      self._has_link = False
-      return
+    def on_remove(result: DialogResult):
+      if result == DialogResult.CONFIRM:
+        try:
+          remove_link()
+        except OSError:
+          gui_app.push_widget(alert_dialog(tr("The link couldn't be removed.")))
+        self._has_link = load_link() is not None
 
     def on_text(result: DialogResult, text: str):
       if result != DialogResult.CONFIRM:
         return
-      self._has_link = save_link(text)
-      if not self._has_link:
+      self._typed_link = text
+      try:
+        complete = save_link(text)
+      except OSError:
+        gui_app.push_widget(alert_dialog(tr("The link couldn't be saved.")))
+        return
+      if complete:
+        self._has_link = True
+        self._typed_link = ""
+      else:
         gui_app.push_widget(alert_dialog(tr("This link isn't complete.")))
 
-    InputDialogSP(tr("Home Link"), tr("From your Home Assistant"), callback=on_text, min_text_size=1).show()
+    if self._has_link:
+      gui_app.push_widget(ConfirmDialog(tr("Remove the link to your Home Assistant?"), tr("Remove"), callback=on_remove))
+    else:
+      InputDialogSP(tr("Home Link"), tr("From your Home Assistant"), self._typed_link, callback=on_text, min_text_size=1).show()
 
   def update_settings(self):
     self.route_key_button.set_visible(ui_state.params.get_bool("TeslaRoute"))

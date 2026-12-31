@@ -5,7 +5,6 @@ A backup for tesla_routed: it stands back while the car itself answers over Blue
 No Tesla, Tessie or Home Assistant login is on this device, see tools/home_route.
 """
 import json
-import math
 import signal
 import sys
 import time
@@ -24,7 +23,7 @@ CAR_ANSWERS = ("route", "no_route")  # Bluetooth knows for sure
 
 READ_WAIT = 10.0  # s, Home Assistant asks Tessie this often
 TIMEOUT = 5.0
-MAX_AGE = 180.0  # it writes the file every minute while a route runs
+MAX_AGE = 180.0  # it writes the file every minute
 MAX_SIZE = 1000  # bytes
 MAX_FAILURES = 6  # in a row, before the route counts as unknown
 
@@ -45,15 +44,16 @@ def read_destination(session: requests.Session, address: str, key: bytes, now: f
 def parse(data: bytes, key: bytes, now: float) -> dict[str, float] | None:
   try:
     answer = json.loads(AESGCM(key).decrypt(data[:12], data[12:], None))
-    if answer.get("latitude") is None:
-      return None
-    latitude, longitude, written = (float(answer[key]) for key in ("latitude", "longitude", "time"))
-  except (InvalidTag, ValueError, TypeError, KeyError, AttributeError):
+    fresh = now - float(answer["time"]) <= MAX_AGE
+    latitude, longitude = (float(answer[name]) for name in ("latitude", "longitude")) if "latitude" in answer else (None, None)
+  except (InvalidTag, ValueError, TypeError, KeyError):
     raise ValueError("not a destination") from None  # json's own error holds the text
-  if not (abs(latitude) <= 90 and abs(longitude) <= 180 and math.isfinite(written)):
-    raise ValueError("not a destination")
-  if now - written > MAX_AGE:
+  if not fresh:
     raise ValueError("too old")
+  if latitude is None or longitude is None:
+    return None
+  if not (abs(latitude) <= 90 and abs(longitude) <= 180):  # also NaN
+    raise ValueError("not a destination")
   return {"latitude": latitude, "longitude": longitude}
 
 

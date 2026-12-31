@@ -3,7 +3,7 @@
 Hands the car's destination to the comma, for a car that is in Home Assistant already (here through the Tessie integration).
 The comma gets a link to one encrypted file and nothing else: no Home Assistant, Tessie or Tesla login.
 
-1. Copy `comma_route.py` to Home Assistant's `/config` folder.
+1. Copy `comma_route.py` to Home Assistant's `/config` folder, and make a folder `/config/www` if there isn't one.
 2. Put `https://<your Home Assistant address>/local/<long random name>#<key>` in `/config/comma_route.link`. The key is 16 random bytes:
    `python3 -c "import secrets; print(secrets.token_urlsafe(16))"`. The random name can be made the same way.
 3. Add this to `configuration.yaml` and restart Home Assistant:
@@ -24,7 +24,7 @@ The comma gets a link to one encrypted file and nothing else: no Home Assistant,
      - trigger: time_pattern
        minutes: "*"
    conditions:
-     - "{{ trigger.platform == 'state' or state_attr('device_tracker.my_car_route', 'latitude') is not none }}"
+     - "{{ states('device_tracker.my_car_route') != 'unavailable' }}"
    actions:
      - action: shell_command.comma_route
        data:
