@@ -11,7 +11,7 @@ import raylib_nb as rl
 
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.selfdrive.ui.sunnypilot.onroad import speed_limit
-from openpilot.selfdrive.ui.sunnypilot.onroad.highway_guide import PANEL_HEIGHT, PANEL_Y
+from openpilot.selfdrive.ui.sunnypilot.onroad.highway_guide import PANEL_HEIGHT, PANEL_Y, STREET_PANEL_HEIGHT
 from openpilot.selfdrive.ui.sunnypilot.onroad.speed_limit import SpeedLimitRenderer, SpeedLimitSource
 
 SIGN = rl.Rectangle(284, 39, 200, 216)
@@ -33,5 +33,5 @@ class TestSpeedLimitAhead(OpenpilotTestCase):
     for highway, city in ((True, False), (False, True)):
       with self.subTest(highway=highway, city=city):
         rect = self.ahead_rect(highway, city)
-        self.assertGreater(rect.y, PANEL_Y + PANEL_HEIGHT)
+        self.assertGreater(rect.y, PANEL_Y + (STREET_PANEL_HEIGHT if city else PANEL_HEIGHT))
         self.assertLess(rect.y + rect.height, DRIVER_ICON_TOP)

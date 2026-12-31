@@ -52,6 +52,8 @@ def make_message(guidance: StreetGuidance | None, lane: int | None):
     out.targetLanes = sorted(guidance.target)
     out.lane = -1 if lane is None else lane
     out.here = guidance.here
+    out.current = guidance.current
+    out.nameOnly = guidance.name_only
   return msg
 
 

@@ -18,12 +18,14 @@ from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.label import gui_label
 
 TITLE_HEIGHT, TEXT_HEIGHT = 46, 50
-DISTANCE_WIDTH = 160  # for the longest one, so the street name doesn't change on the way
+ROW_GAP = 14
+DISTANCE_WIDTH = 140  # for the longest one, so the street name doesn't change on the way
 OWN_LANE_BORDER = 6
 DIMMED = rl.Color(150, 150, 150, 255)
 
 SHORT_WORDS = {'Street': 'St', 'Avenue': 'Ave', 'Road': 'Rd', 'Drive': 'Dr', 'Boulevard': 'Blvd', 'Highway': 'Hwy', 'Parkway': 'Pkwy', 'Crescent': 'Cres',
                'Connector': 'Conn', 'Place': 'Pl'}
+DIRECTIONS = {'North': 'N', 'South': 'S', 'East': 'E', 'West': 'W'}
 
 STEM, HEAD, BRANCH = 7, 13, 17  # px, of an arrow
 
@@ -34,9 +36,11 @@ def format_distance(meters: float, is_metric: bool) -> str:
   return f"{max(round(meters * CV.METER_TO_FOOT / 50) * 50, 50)} ft"
 
 
-def shorten(street: str) -> str:
+def shorten(street: str) -> list[str]:
+  """The name and shorter ways to write it."""
   first, *others = street.split(' ')
-  return ' '.join([first] + [SHORT_WORDS.get(word, word) for word in others])
+  short = [SHORT_WORDS.get(word, word) for word in others]
+  return [street, ' '.join([first] + short), ' '.join([DIRECTIONS.get(first, first) if len(others) > 1 else first] + short)]
 
 
 def side_of(lanes: set[int], count: int) -> int | None:
@@ -84,6 +88,8 @@ def light_text(guide) -> str:
 
 def here_text(guide, is_metric: bool) -> str:
   """What to know about the street the car is on, empty when its lanes say it all."""
+  if guide.nameOnly:
+    return ""
   if guide.nextTurn != STRAIGHT:
     return (tr("Left turn in {}") if guide.nextTurn == LEFT else tr("Right turn in {}")).format(format_distance(guide.distance, is_metric))
   if not guide.lanes:
@@ -139,32 +145,44 @@ class StreetGuideRenderer(Widget):
     else:
       text = turn_text(guide) if turning else light_text(guide)
 
-    height = panel.height - (0 if lanes else LANE_HEIGHT + 16) - (0 if text else TEXT_HEIGHT + 16)
-    panel = rl.Rectangle(panel.x, panel.y, panel.width, height)
+    rows = [(TITLE_HEIGHT, guide.current), (LANE_HEIGHT, lanes), (TITLE_HEIGHT, guide.street), (TEXT_HEIGHT, text)]
+    missing = sum(height + ROW_GAP for height, content in rows if not content)
+    panel = rl.Rectangle(panel.x, panel.y, panel.width, panel.height - missing)
     rl.draw_rectangle_rounded(panel, 0.2, 10, COLORS.BLACK_TRANSLUCENT)
     x, y, width = panel.x + PADDING, panel.y + 18, panel.width - 2 * PADDING
 
-    if not guide.here:
-      distance = format_distance(guide.distance, ui_state.is_metric)
-      distance_width = measure_text_cached(self._font_bold, distance, TITLE_HEIGHT).x
-      rl.draw_text_ex(self._font_bold, distance, rl.Vector2(x + width - distance_width, y), TITLE_HEIGHT, 0, color)
-    icon_width = 56 if turning else 0
-    if turning:
-      draw_arrow(x + 20, y + 20, 'left' if guide.turn == LEFT else 'right', color)
-    street_width = width - icon_width - (0 if guide.here else DISTANCE_WIDTH)
-    street = guide.street
-    if measure_text_cached(self._font_bold, street, TITLE_HEIGHT).x > street_width:
-      street = shorten(street)
-    gui_label(rl.Rectangle(x + icon_width, y, street_width, TITLE_HEIGHT), street, TITLE_HEIGHT, color, FontWeight.BOLD)
-
-    y += 66
+    if guide.current:
+      self._render_name(rl.Rectangle(x, y, width, TITLE_HEIGHT), shorten(guide.current), COLORS.WHITE)
+      y += TITLE_HEIGHT + ROW_GAP
     if lanes:
       self._render_lanes(x, y, width, lanes, set(guide.targetLanes), guide.lane)
-      y += LANE_HEIGHT + 16
-
+      y += LANE_HEIGHT + ROW_GAP
+    if guide.street:
+      self._render_ahead(rl.Rectangle(x, y, width, TITLE_HEIGHT), guide, color)
+      y += TITLE_HEIGHT + ROW_GAP
     if text:
       moving_over = turning and guide.lane >= 0 and guide.lane not in guide.targetLanes
       gui_label(rl.Rectangle(x, y, width, TEXT_HEIGHT), text, TEXT_HEIGHT, PROMPT if moving_over else color, FontWeight.BOLD)
+
+  def _render_name(self, rect: rl.Rectangle, names: list[str], color: rl.Color):
+    """The first way to write it that fits."""
+    fitting = (name for name in names if measure_text_cached(self._font_bold, name, TITLE_HEIGHT).x <= rect.width)
+    gui_label(rect, next(fitting, names[-1]), TITLE_HEIGHT, color, FontWeight.BOLD)
+
+  def _render_ahead(self, rect: rl.Rectangle, guide, color: rl.Color):
+    """The street to turn onto or crossed, and how far it is."""
+    distance = format_distance(guide.distance, ui_state.is_metric)
+    distance_width = measure_text_cached(self._font_bold, distance, TITLE_HEIGHT).x
+    rl.draw_text_ex(self._font_bold, distance, rl.Vector2(rect.x + rect.width - distance_width, rect.y), TITLE_HEIGHT, 0, color)
+    icon_width = 0
+    names = shorten(guide.street)
+    if guide.turn == STRAIGHT:
+      names = [tr("Next: {}").format(name) for name in names] + names
+    else:
+      icon_width = 56
+      draw_arrow(rect.x + 20, rect.y + 20, 'left' if guide.turn == LEFT else 'right', color)
+    name_rect = rl.Rectangle(rect.x + icon_width, rect.y, rect.width - icon_width - DISTANCE_WIDTH, rect.height)
+    self._render_name(name_rect, names, color)
 
   @staticmethod
   def _render_lanes(x: float, y: float, width: float, lanes: list[str], targets: set[int], own: int):

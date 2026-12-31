@@ -15,8 +15,9 @@ from openpilot.selfdrive.ui.sunnypilot.onroad.street_guide import StreetGuideRen
 from openpilot.sunnypilot.navd.lane_arrows import BUS, LEFT, RIGHT, STRAIGHT, UNKNOWN
 
 
-def guide(turn=STRAIGHT, lanes=(), targets=(), then=STRAIGHT, lane=-1, here=False):
-  return SimpleNamespace(street='Main Street', distance=120.0, turn=turn, lanes=list(lanes), targetLanes=list(targets), nextTurn=then, lane=lane, here=here)
+def guide(turn=STRAIGHT, lanes=(), targets=(), then=STRAIGHT, lane=-1, here=False, name_only=False):
+  return SimpleNamespace(street='Main Street', distance=120.0, turn=turn, lanes=list(lanes), targetLanes=list(targets), nextTurn=then, lane=lane, here=here,
+                         nameOnly=name_only)
 
 
 class TestStreetGuideRenderer(OpenpilotTestCase):
@@ -53,16 +54,17 @@ class TestStreetGuideRenderer(OpenpilotTestCase):
     ):
       with self.subTest(text):
         self.assertEqual(here_text(guide(lanes=lanes, then=then, here=True), True), text)
+    self.assertEqual(here_text(guide(here=True, name_only=True), True), "")
 
   def test_distance(self):
     self.assertEqual([format_distance(meters, True) for meters in (3, 84, 196)], ["10 m", "80 m", "200 m"])
     self.assertEqual(format_distance(100, False), "350 ft")
 
   def test_shorten(self):
-    for street, short in (('West Georgia Street', 'West Georgia St'), ('West King Edward Avenue', 'West King Edward Ave'), ('Broadway', 'Broadway'), ('', ''),
-                          ('Place Vanier', 'Place Vanier')):
+    for street, *short in (('West Georgia Street', 'West Georgia St', 'W Georgia St'), ('West Street', 'West St', 'West St'), ('Broadway',) * 3,
+                           ('Place Vanier',) * 3):
       with self.subTest(street):
-        self.assertEqual(shorten(street), short)
+        self.assertEqual(shorten(street), [street, *short])
 
   def test_arrows_are_filled(self):
     for lane, count in (('left', 1), ('left;through;right', 3), ('slight_right', 1), ('', 1), (BUS, 0), (UNKNOWN, 0)):
