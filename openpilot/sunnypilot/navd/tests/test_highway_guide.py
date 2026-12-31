@@ -127,6 +127,18 @@ class TestLaneEstimator(OpenpilotTestCase):
     self.look(estimator, 1, *view(0, 4))  # doesn't fit
     self.assertFalse(estimator.certain)
 
+  def test_certain_again_after_the_lane_count_changes(self):
+    estimator = LaneEstimator()
+    estimator.set_edge(road(3))
+    self.look(estimator, 10, *view(0, 3))
+    estimator.set_edge(road(3))
+    self.assertTrue(estimator.certain)
+    estimator.set_edge(road(4), lanes_joining=1)
+    self.assertEqual(estimator.lane, 1)
+    self.assertFalse(estimator.certain)
+    self.look(estimator, 5, *view(1, 4))
+    self.assertTrue(estimator.certain)
+
   def test_nothing_carries_over_a_reset(self):
     estimator = LaneEstimator()
     estimator.reset(road(2))

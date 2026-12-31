@@ -18,7 +18,7 @@ JUMP_TIME = 1.0  # s, the model can lose the lines while the car is on one
 KNOWN = 0.8  # probability from which a lane counts as known
 HOLD = 0.4  # and below which the last known one is dropped
 CERTAIN = 0.95  # probability from which a lane is certain, once it stays there
-CERTAIN_TIME = 1.0  # s
+CERTAIN_TIME = 2.0  # s
 
 
 class LaneEstimator:
@@ -74,6 +74,8 @@ class LaneEstimator:
       if belief.sum() < 0.05:  # the car went where its lane doesn't lead: the lane was wrong
         belief = np.ones(m)
     self.belief = self._resize(belief / belief.sum(), n, last, min(lanes_joining, max(n - m, 0)))
+    if n != last.lanes:
+      self._certain_time = 0.0
     self.lane = None
     self._pick_lane()
 
