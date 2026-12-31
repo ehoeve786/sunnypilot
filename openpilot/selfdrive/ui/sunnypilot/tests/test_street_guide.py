@@ -11,12 +11,12 @@ import raylib_nb as rl
 
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.selfdrive.ui.sunnypilot.onroad import street_guide
-from openpilot.selfdrive.ui.sunnypilot.onroad.street_guide import StreetGuideRenderer, draw_arrow, format_distance, light_text, shorten, turn_text
+from openpilot.selfdrive.ui.sunnypilot.onroad.street_guide import StreetGuideRenderer, draw_arrow, format_distance, here_text, light_text, shorten, turn_text
 from openpilot.sunnypilot.navd.lane_arrows import BUS, LEFT, RIGHT, STRAIGHT, UNKNOWN
 
 
-def guide(turn=STRAIGHT, lanes=(), targets=(), then=STRAIGHT, lane=-1):
-  return SimpleNamespace(street='Main Street', distance=120.0, turn=turn, lanes=list(lanes), targetLanes=list(targets), nextTurn=then, lane=lane)
+def guide(turn=STRAIGHT, lanes=(), targets=(), then=STRAIGHT, lane=-1, here=False):
+  return SimpleNamespace(street='Main Street', distance=120.0, turn=turn, lanes=list(lanes), targetLanes=list(targets), nextTurn=then, lane=lane, here=here)
 
 
 class TestStreetGuideRenderer(OpenpilotTestCase):
@@ -43,6 +43,16 @@ class TestStreetGuideRenderer(OpenpilotTestCase):
       with self.subTest(text):
         self.assertEqual(light_text(guide(lanes=lanes)), text)
     self.assertEqual(light_text(guide(lanes=['left', ''], targets=[1], then=RIGHT)), "Right turn after this")
+
+  def test_here_text(self):
+    for lanes, then, text in (
+      ([UNKNOWN] * 3, STRAIGHT, ""),
+      ([UNKNOWN], STRAIGHT, "One lane"),
+      ([], STRAIGHT, "Lanes not on the map"),
+      ([UNKNOWN], LEFT, "Left turn in 120 m"),
+    ):
+      with self.subTest(text):
+        self.assertEqual(here_text(guide(lanes=lanes, then=then, here=True), True), text)
 
   def test_distance(self):
     self.assertEqual([format_distance(meters, True) for meters in (3, 84, 196)], ["10 m", "80 m", "200 m"])

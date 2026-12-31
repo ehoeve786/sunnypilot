@@ -5,6 +5,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from openpilot.sunnypilot.navd.lane_arrows import BUS, STRAIGHT, UNKNOWN, goes
+
 LANE_WIDTH = 3.1  # m
 NEAR_POINT = 4  # of the model's lines, about 3 m ahead
 MAX_MISS = 4.0  # m between a road edge and where a lane should have it
@@ -12,8 +14,7 @@ EDGE_STD = 0.5  # m, on top of the model's own
 
 EVIDENCE_DISTANCE = 15.0  # m driven that count as one independent look
 FORGET_DISTANCE = 100.0  # m
-FORGET_NEW_LANES = 0.7  # where the lane count changes
-CERTAIN, HOLD = 0.95, 0.93  # probability from which the lane shows, and below which it goes away
+CERTAIN, HOLD = 0.95, 0.9  # probability from which the lane shows, and below which it goes away
 
 # when the car crosses a line, the lane center slides to one side and then swings over to the other
 SWING, SWING_START = 1.4, 0.8  # m
@@ -70,6 +71,11 @@ class Lanes:
     left, right = lane - (0 if opens_right else extra), count - 1 - lane - (extra if opens_right else 0)
     return left.clip(0), right.clip(0)
 
+  @property
+  def origin(self) -> np.ndarray:
+    """The lane here that leads to each one at the junction."""
+    return np.minimum(self.beside[0], self.here - 1)
+
 
 def expected(lanes: Lanes) -> np.ndarray:
   """Log odds of each lane before anything is seen."""
@@ -118,15 +124,31 @@ class LaneFinder:
     self._centers.clear()
     self.lane = None
 
-  def update(self, lanes: Lanes, view: View | None, offer: tuple[int, int], speed: float, dt: float):
-    """One look on the way to a junction. Reset in between two of them."""
+  def _carry_over(self, lanes: Lanes, start: np.ndarray, crossed: bool) -> np.ndarray | None:
+    """What's known about the lane once the lanes ahead are others, or None when they can't be matched."""
+    old = self._lanes
+    if old is None:
+      return None
+    if crossed:
+      here = self._belief[[lane in (UNKNOWN, BUS) or goes(lane, STRAIGHT) for lane in old.at_junction]]
+    else:
+      here = np.bincount(old.origin.clip(0), self._belief, minlength=old.here)
+    if len(here) != lanes.here:
+      return None
+    origin = lanes.origin
+    carried = here[origin] * start / np.bincount(origin, start)[origin]  # shared where one lane becomes two
+    # else the car's lane most likely ended
+    return carried / carried.sum() if carried.sum() > 0.5 else None
+
+  def update(self, lanes: Lanes, view: View | None, offer: tuple[int, int], speed: float, dt: float, crossed: bool = False):
+    """One look at the road. Crossed is for the first one after going straight on at a junction."""
     self._time += dt
     start = probabilities(expected(lanes))
-    if self._lanes is None or len(self._lanes.at_junction) != len(lanes.at_junction):
-      self._belief = start
-      self.lane = None
-    elif self._lanes != lanes:
-      self._belief = (1 - FORGET_NEW_LANES) * self._belief + FORGET_NEW_LANES * start
+    if self._lanes is None or crossed or len(self._lanes.at_junction) != len(lanes.at_junction):
+      carried = self._carry_over(lanes, start, crossed)
+      self._belief = start if carried is None else carried
+      self.lane = None if carried is None or self.lane is None else int(carried.argmax())
+      self._centers.clear()
     self._lanes = lanes
 
     distance = speed * dt

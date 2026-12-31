@@ -546,6 +546,7 @@ struct StreetGuideSP @0x9ccdc8676701b412 {
   lanes @4 :List(Text);  # what each is for from the left, as OpenStreetMap's turn:lanes, "?" when the map only has their number
   targetLanes @5 :List(UInt8);  # from the left starting at 0, that go where the route does
   lane @6 :Int8;  # the car's, from the left starting at 0, -1 when unknown
+  here @7 :Bool;  # just the street the car is on and its lanes, with the distance to nextTurn
 }
 
 struct CustomReserved13 @0xcd96dafb67a082d0 {

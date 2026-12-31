@@ -207,6 +207,10 @@ class StreetMap:
     ways = [(e, angle_diff(self.heading_in[e], heading)) for e in self.out[self.end[edge]] if e ^ 1 != edge and (edge, e) not in self._banned]
     return [(e, angle) for e, angle in ways if abs(angle) < U_TURN]
 
+  def turns_off(self, edge: int, onto: int) -> bool:
+    """Whether going from one street to the other is a turn."""
+    return edge != onto and abs(angle_diff(self.heading_in[onto], self.heading_out[edge])) > TURN
+
   def straight_on(self, edge: int) -> int | None:
     """The way on without turning."""
     ways = [(self.name[e] != self.name[edge], abs(angle), e) for e, angle in self.following(edge) if abs(angle) < TURN]

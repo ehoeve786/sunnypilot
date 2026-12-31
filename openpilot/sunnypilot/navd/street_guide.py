@@ -1,4 +1,4 @@
-"""Finds the next turn on the streets and the lanes for it, or what the lanes do at the next light."""
+"""Finds the next turn on the streets and the lanes for it, what the lanes do at the next light, or else the lanes of the street the car is on."""
 import heapq
 import math
 from array import array
@@ -23,7 +23,6 @@ LOST_TIME = 5.0  # s without a street nearby
 LIGHT_DISTANCE = 200.0  # m
 TURN_DISTANCE = 200.0  # m, or more when it's fast
 TURN_TIME = 18.0  # s
-MIN_DISTANCE = 5.0  # m
 NEXT_TURN_DISTANCE = 200.0  # m from one turn to the next that matters for the lane
 JUNCTION_LENGTH = 40.0  # m, streets this short are inside of a junction
 SHORT_APPROACH = 25.0  # m, the lanes are often only given for the street before it
@@ -40,13 +39,14 @@ class Turn:
 
 @dataclass
 class StreetGuidance:
-  street: str  # the one to turn onto, or the one crossed
+  street: str  # the one to turn onto, the one crossed, or the one the car is on
   distance: float  # m to the junction
-  approach: int  # the street before it
+  approach: int  # the street before it, or the one the car is on
   turn: int = STRAIGHT
   lanes: list[str] = field(default_factory=list)  # OpenStreetMap turn:lanes from the left, empty when their number isn't known
   target: set[int] = field(default_factory=set)  # lanes from the left, starting at 0, that go where the route does
   next_turn: int = STRAIGHT  # shortly after this junction
+  here: bool = False  # just the street the car is on and its lanes. The distance is to the next turn, 0 when none is near
 
 
 class StreetGuide:
@@ -64,10 +64,9 @@ class StreetGuide:
     self._lost = 0.0
     self._times: array | None = None  # to the destination, per street
     self._times_final = False  # they don't depend on where the car is
-    self.last_light: int | None = None  # street that led to it
 
   def set_destination(self, destination: tuple[float, float] | None):
-    """(latitude, longitude), or None to only show the lanes at lights."""
+    """(latitude, longitude), or None to go without turns."""
     if destination != self._destination:
       self._destination = destination
       self._goals = self.map.goals(*destination) if destination is not None else {}
@@ -112,8 +111,6 @@ class StreetGuide:
     jumped = self.match is not None and best.edge not in reachable
     connected = set(self._around(best.edge))
     rivals = any(match.cost < best.cost + RIVAL_COST and match.edge not in connected for match in found[1:])
-    if self.match is not None and best.edge != self.match.edge and self.map.signs[self.match.edge] & LIGHT:
-      self.last_light = self.match.edge
     self.match = best
     unclear = rivals or best.offset > MAX_OFFSET
     self._unclear = self._unclear + dt if unclear else 0.0
@@ -213,10 +210,15 @@ class StreetGuide:
 
   def _lanes(self, path: list[int], i: int) -> list[str]:
     """The lanes at the end of a street on the path."""
-    lanes = self.map.turns(path[i])
-    if not lanes and i > 0 and self.map.length[path[i]] < SHORT_APPROACH:
-      lanes = self.map.turns(path[i - 1])
-    return lanes
+    street = path[i]
+    lanes = self.map.turns(street)
+    if lanes or self.map.length[street] >= SHORT_APPROACH:
+      return lanes
+    before = path[i - 1:i] or [e for e in self.map.into[self.map.start[street]] if self.map.name[e] == self.map.name[street]]
+    return self.map.turns(before[0]) if len(before) == 1 else []
+
+  def is_ahead(self, street: int) -> bool:
+    return self.match is not None and street in self._path_ahead(self.match.edge)[0]
 
   def _path_ahead(self, street: int) -> tuple[list[int], list[Turn]]:
     """The streets ahead and the turns on them, along the route or else straight on."""
@@ -234,14 +236,31 @@ class StreetGuide:
     return path, []
 
   def guidance(self, speed: float) -> StreetGuidance | None:
-    """What to show, or None when there's nothing or the position isn't clear."""
+    """What to show, or None when the position isn't clear."""
     if self.match is None or not self.steady or self.map.is_highway(self.match.edge):
       return None
+    along = self.match.along
     path, turns = self._path_ahead(self.match.edge)
-    on_route = self.route is not None and self.match.edge in self.route
     reach = max(TURN_DISTANCE, speed * TURN_TIME)
+    return self._at_junction(path, along, turns, reach) or self._on_street(path, along, turns, reach)
+
+  def _on_street(self, path: list[int], along: float, turns: list[Turn], reach: float) -> StreetGuidance | None:
+    street = path[0]
+    name = self.map.street_name(street)
+    if not name:
+      return None
+    result = StreetGuidance(name, 0.0, street, lanes=[UNKNOWN] * self.map.lanes[street], here=True)
+    if turns:
+      distance = sum(self.map.length[e] for e in path[:turns[0].approach + 1]) - along
+      if distance < reach and self._is_certain(path, turns[0].exit):
+        result.next_turn, result.distance = turns[0].side, distance
+    return result
+
+  def _at_junction(self, path: list[int], along: float, turns: list[Turn], reach: float) -> StreetGuidance | None:
+    """The lanes for the next turn or light, or None when any lane will do."""
+    on_route = self.route is not None and path[0] in self.route
     turn = turns[0] if turns else None
-    distance = -self.match.along
+    distance = -along
     last_light = -math.inf
     for i, edge in enumerate(path):
       distance += self.map.length[edge]
@@ -254,7 +273,7 @@ class StreetGuide:
         to_turn = sum(self.map.length[e] for e in path[i + 1:turn.approach + 1]) if turn is not None else math.inf
         if to_turn < JUNCTION_LENGTH:  # the cross street has two carriageways and the turn is onto the second one
           return self._at_turn(path, turns, distance, i)
-        result = self._at_light(edge, self._lanes(path, i), distance) if distance > MIN_DISTANCE else None
+        result = self._at_light(edge, self._lanes(path, i), distance)
         if result is not None:
           if on_route and self._is_certain(path, i + 1):
             result.target = lanes_to(result.lanes, STRAIGHT)
