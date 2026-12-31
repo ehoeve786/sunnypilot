@@ -297,7 +297,8 @@ class TestLaneFinder(OpenpilotTestCase):
 
   def test_unsure_without_evidence(self):
     self.assertIsNone(self.find(ONEWAY, None).lane)
-    self.assertIsNone(self.find(ONEWAY, look(1, 1), BOTH, seconds=DT).lane)
+    self.assertIsNone(self.find(ONEWAY, look(0, 2), RIGHT_ONLY, seconds=DT).lane)
+    self.assertIsNone(self.find(Lanes(('left', 'through;right'), 1, False), None).lane)
     self.assertIsNone(LaneFinder().lane)
 
   def test_holds_at_a_red_light(self):
@@ -324,11 +325,16 @@ class TestLaneFinder(OpenpilotTestCase):
     self.assertEqual((left.tolist(), right.tolist()), ([0, 1, 2], [1, 0, 0]))
 
   def test_turn_bays_on_both_sides(self):
+    for turns, left, right in (
+      (('left', '', '', 'right'), [0, 0, 1, 2], [2, 1, 0, 0]),
+      (('left', '', '', 'right', 'right'), [0, 0, 1, 2, 3], [2, 1, 0, 0, 0]),
+      (('left;through', '', 'right'), [0, 1, 2], [1, 0, 0]),
+      (('left', '', 'right'), [0, 0, 1], [2, 1, 0]),  # can't be told, so the left one opens
+    ):
+      with self.subTest(turns=turns):
+        self.assertEqual([side.tolist() for side in Lanes(turns, 2, True).beside], [left, right])
     lanes = Lanes(('left', '', '', 'right'), 2, True)
-    left, right = lanes.beside
-    self.assertEqual((left.tolist(), right.tolist()), ([0, 0, 1, 2], [2, 1, 0, 0]))
     self.assertEqual(lanes.origin.tolist(), [0, 0, 1, 1])
-    self.assertEqual(self.find(lanes, look(0, 1), RIGHT_ONLY).lane, 1)
     self.assertEqual(self.find(lanes, look(1, 0), LEFT_ONLY).lane, 2)
 
   def test_carries_over(self):
