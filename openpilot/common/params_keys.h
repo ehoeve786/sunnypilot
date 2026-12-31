@@ -295,6 +295,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"OsmWayTest", {PERSISTENT, STRING}},
     {"RoadName", {CLEAR_ON_ONROAD_TRANSITION, STRING}},
     {"RoadNameToggle", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"CityLaneGuide", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"HighwayLaneGuide", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"HighwayLaneHighlight", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"HomeRoute", {PERSISTENT, BOOL, "0"}},

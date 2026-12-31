@@ -97,6 +97,7 @@ _services: dict[str, tuple] = {
   "modelDataV2SP": (True, 20., 10, QueueSize.BIG),
   "gpsLocationSP": (True, 20., 20),
   "highwayGuideSP": (True, 5., 5),
+  "streetGuideSP": (True, 5., 5),
 
   # debug
   "uiDebug": (True, 0., 1),

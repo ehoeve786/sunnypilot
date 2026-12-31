@@ -1,0 +1,290 @@
+import json
+import lzma
+import os
+import tempfile
+from unittest import mock
+
+import numpy as np
+
+from openpilot.common.test import OpenpilotTestCase
+from openpilot.sunnypilot.navd.build_street_map import pack
+from openpilot.sunnypilot.navd.highway_map import METERS_PER_DEGREE
+from openpilot.sunnypilot.navd.lane_arrows import BUS, LEFT, RIGHT, STRAIGHT, UNKNOWN, lanes_to
+from openpilot.sunnypilot.navd.street_guide import StreetGuidance, StreetGuide
+from openpilot.sunnypilot.navd.street_guided import StreetGuided, make_message
+from openpilot.sunnypilot.navd.street_lane import CERTAIN, LANE_WIDTH, NO_OFFER, LaneFinder, Lanes, View, probabilities, seen
+from openpilot.sunnypilot.navd.street_map import LIGHT, STOP, StreetMap
+from openpilot.sunnypilot.navd.tesla.lane_change import decode_offer
+
+LATITUDE, LONGITUDE = 49.2, -123.0
+BLOCK = 200.0  # m
+SPEED = 12.0
+DT = 0.2
+
+
+def place(east: float, north: float) -> tuple[float, float]:
+  """A position in blocks from the corner."""
+  return LATITUDE + north * BLOCK / METERS_PER_DEGREE, LONGITUDE + east * BLOCK / METERS_PER_DEGREE / np.cos(np.radians(LATITUDE))
+
+
+def way(number: int, name: str, corners: list[tuple[float, float]], **tags) -> dict:
+  geometry = [dict(zip(('lat', 'lon'), place(*corner), strict=True)) for corner in corners]
+  return {'type': 'way', 'id': number, 'geometry': geometry, 'tags': {'highway': 'secondary', 'name': name} | tags}
+
+
+def sign(number: int, kind: str, east: float, north: float, **tags) -> dict:
+  latitude, longitude = place(east, north)
+  return {'type': 'node', 'id': number, 'lat': latitude, 'lon': longitude, 'tags': {'highway': kind} | tags}
+
+
+# Avenues run north at 0, 1 and 2 blocks, streets run east at 0 to 4 blocks
+CITY = [
+  way(1, 'First Avenue', [(0, 0), (0, 1), (0, 2), (0, 3), (0, 4)], lanes='4', **{'turn:lanes:forward': 'left|through;right'}),
+  way(2, 'Second Avenue', [(1, 0), (1, 1), (1, 2), (1, 3), (1, 4)], oneway='yes', lanes='3', **{'turn:lanes': '||right', 'bus:lanes': 'yes|designated|yes'}),
+  way(3, 'Third Avenue', [(2, 0), (2, 1), (2, 2), (2, 3), (2, 4)], lanes='4'),
+  *(way(10 + n, f'{n} Street', [(0, n), (1, n), (2, n)]) for n in range(5)),
+  way(20, 'Alley', [(0, 1), (-1, 1)], access='private'),
+  way(21, 'Way Out', [(3, 3), (2, 3)], oneway='yes'),
+  sign(1001, 'traffic_signals', 0, 1), sign(1002, 'traffic_signals', 0, 2), sign(1003, 'stop', 1, 2, direction='backward'),
+  sign(1004, 'traffic_signals', 2, 1),
+]
+
+
+class City(StreetMap):
+  def __init__(self, elements=CITY):
+    with tempfile.TemporaryDirectory() as path:
+      packed = lzma.compress(json.dumps(pack(elements)).encode())
+      for i, part in enumerate((packed[:100], packed[100:])):  # the map comes in parts
+        with open(os.path.join(path, f'{i}.xz.part'), 'wb') as f:
+          f.write(part)
+      super().__init__(path)
+
+  def on(self, east: float, north: float, heading: float) -> int:
+    return self.near(self.to_local(*place(east, north)), heading)[0].edge
+
+
+class TestStreetMap(OpenpilotTestCase):
+  def setUp(self):
+    super().setUp()
+    self.map = City()
+
+  def test_directions(self):
+    north, south = self.map.on(0, 0.5, 0), self.map.on(0, 0.5, 180)
+    self.assertEqual(south, north ^ 1)
+    self.assertEqual(self.map.turns(north), ['left', 'through;right'])
+    self.assertEqual(self.map.turns(south), [])
+    self.assertEqual(self.map.lanes[south], 2)
+    self.assertFalse(self.map.is_oneway(north))
+
+    oneway = self.map.on(1, 0.5, 0)
+    self.assertTrue(self.map.is_oneway(oneway))
+    self.assertEqual(self.map.turns(oneway), ['', BUS, 'right'])
+    self.assertFalse(self.map.near(self.map.to_local(*place(1, 0.5)), 180))
+
+  def test_signs(self):
+    self.assertEqual(self.map.signs[self.map.on(0, 0.5, 0)], LIGHT)
+    self.assertEqual(self.map.signs[self.map.on(1, 1.5, 0)], 0)  # it's for the other direction
+    self.assertEqual(self.map.signs[self.map.on(1.5, 2, 270)], STOP)
+
+  def test_private_roads_are_left_out(self):
+    self.assertFalse(self.map.near(self.map.to_local(*place(-0.5, 1)), 270))
+
+  def route(self, city: StreetMap, start: tuple[float, float, float], end: tuple[float, float]) -> list[str]:
+    goals = city.goals(*place(*end))
+    match = city.near(city.to_local(*place(*start[:2])), start[2])[0]
+    path = city.route(match, goals, city.times_to(goals, match.edge))
+    self.assertIsNotNone(path)
+    names = [city.names[city.name[edge]] for edge in path]
+    return [name for i, name in enumerate(names) if i == 0 or name != names[i - 1]]
+
+  def test_route(self):
+    self.assertEqual(self.route(self.map, (0, 0.2, 0), (0, 2.8)), ['First Avenue'])
+    self.assertEqual(self.route(self.map, (0, 0.2, 0), (0.5, 3)), ['First Avenue', '3 Street'])
+    # against the one-way street
+    self.assertEqual(self.route(self.map, (2, 2.8, 180), (1, 2.5)), ['Third Avenue', '2 Street', 'Second Avenue'])
+
+  def test_banned_turn(self):
+    latitude, longitude = place(0, 3)
+    corner = {'type': 'node', 'id': 5, 'lat': latitude, 'lon': longitude}
+    members = [{'type': 'way', 'ref': 1, 'role': 'from'}, {'type': 'node', 'ref': 5, 'role': 'via'}, {'type': 'way', 'ref': 13, 'role': 'to'}]
+    ban = {'type': 'relation', 'id': 6, 'members': members, 'tags': {'restriction': 'no_right_turn'}}
+    self.assertNotEqual(self.route(City(CITY + [corner, ban]), (0, 0.2, 0), (0.5, 3)), ['First Avenue', '3 Street'])
+
+  def test_the_real_map(self):
+    streets = StreetMap()
+    count = len(streets.road)
+    self.assertGreater(count, 150_000)
+    self.assertTrue(all(len(streets.turns(edge)) in (0, streets.lanes[edge]) for edge in range(count)))
+    self.assertTrue(all(abs(length) < 20_000 for length in streets.length))
+
+
+class TestStreetGuide(OpenpilotTestCase):
+  @classmethod
+  def setUpClass(cls):
+    super().setUpClass()
+    cls.map = City()
+
+  def drive(self, start: tuple[float, float], end: tuple[float, float], destination: tuple[float, float] | None = None) -> list[StreetGuidance | None]:
+    guide = StreetGuide(self.map)
+    guide.set_destination(place(*destination) if destination is not None else None)
+    east, north = np.subtract(end, start)
+    bearing = float(np.degrees(np.arctan2(east, north)))
+    shown = []
+    for along in np.arange(0, 1, SPEED * DT / BLOCK / np.hypot(east, north)):
+      guide.update(*place(start[0] + along * east, start[1] + along * north), bearing, SPEED, DT)
+      shown.append(guide.guidance(SPEED))
+    return shown
+
+  def test_lanes_to(self):
+    self.assertEqual(lanes_to(['left', 'left;through', '', 'slight_right'], LEFT), {0, 1})
+    self.assertEqual(lanes_to(['left', 'left;through', '', 'slight_right'], STRAIGHT), {1, 2})
+    self.assertEqual(lanes_to(['', BUS, ''], STRAIGHT), {0, 2})
+    self.assertEqual(lanes_to(['through', '', ''], RIGHT), {2})  # nothing says it isn't allowed
+    self.assertEqual(lanes_to(['through', 'through'], RIGHT), set())
+
+  def test_turn_with_lanes_on_the_map(self):
+    shown = self.drive((0, 2.1), (0, 2.95), (0.8, 3))
+    last = shown[-1]
+    assert last is not None
+    self.assertEqual((last.street, last.turn, last.lanes, last.target), ('3 Street', RIGHT, ['left', 'through;right'], {1}))
+    self.assertAlmostEqual(last.distance, 0.05 * BLOCK, delta=5)
+    self.assertIsNone(shown[0])  # not before the position is clear
+
+  def test_turn_without_them(self):
+    last = self.drive((2, 2.1), (2, 2.9), (1.2, 3))[-1]
+    assert last is not None
+    self.assertEqual((last.street, last.turn, last.lanes, last.target), ('3 Street', LEFT, [UNKNOWN] * 2, {0}))
+
+  def test_light_without_a_destination(self):
+    last = self.drive((0, 0.2), (0, 0.8))[-1]
+    assert last is not None
+    self.assertEqual((last.street, last.turn, last.lanes, last.target), ('1 Street', STRAIGHT, ['left', 'through;right'], set()))
+    self.assertIsNone(self.drive((2, 0.2), (2, 0.8))[-1])  # the map has nothing to say about its lanes
+
+  def test_light_on_the_way(self):
+    last = self.drive((0, 0.2), (0, 0.8), (0.8, 3))[-1]
+    assert last is not None
+    self.assertEqual((last.turn, last.target), (STRAIGHT, {1}))
+
+  def test_blank_without_a_position(self):
+    guide = StreetGuide(self.map)
+    for north in np.arange(0.2, 0.7, 0.01):
+      guide.update(*place(0, north), 0, SPEED, DT)
+    self.assertIsNotNone(guide.guidance(SPEED))
+    guide.update(*place(0, 0.7), 0, 0.0, DT)  # at the light
+    self.assertIsNotNone(guide.guidance(0.0))
+    guide.lose_position()
+    self.assertIsNone(guide.guidance(SPEED))
+
+  def test_last_light(self):
+    guide = StreetGuide(self.map)
+    for north in np.arange(0.2, 3.8, 0.01):
+      guide.update(*place(0, north), 0, SPEED, DT)
+    self.assertEqual(guide.last_light, self.map.on(0, 1.5, 0))
+
+  def test_searches_once_without_a_way_there(self):
+    guide = StreetGuide(self.map)
+    guide.set_destination(place(2.9, 3))
+    with mock.patch.object(self.map, 'times_to', wraps=self.map.times_to) as search:
+      for north in np.arange(0.2, 1.8, 0.002):
+        guide.update(*place(0, north), 0, SPEED, DT)
+    self.assertIsNone(guide.route)
+    self.assertEqual(search.call_count, 1)
+
+
+def look(left: int, right: int, oneway: bool = True, center: float = 0.0) -> View:
+  """What the model sees with that many lanes beside the car's, oncoming ones included."""
+  lines = (0.9 if left else 0.0, 0.9, 0.9, 0.9 if right else 0.0)
+  return View((left + 0.5) * LANE_WIDTH, (right + 0.5) * LANE_WIDTH, 0.4, 0.4, center, lines)
+
+
+ONEWAY = Lanes(('', '', 'right'), 3, True)
+TWOWAY = Lanes(('', ''), 2, False)
+LEFT_ONLY, RIGHT_ONLY, BOTH = (1, -1), (-1, 1), (1, 1)
+
+
+class TestLaneFinder(OpenpilotTestCase):
+  def find(self, lanes: Lanes, view: View | None, offer=NO_OFFER, seconds: float = 8.0, finder: LaneFinder | None = None) -> LaneFinder:
+    finder = finder or LaneFinder()
+    for _ in np.arange(0, seconds, DT):
+      finder.update(lanes, view, offer, SPEED, DT)
+    return finder
+
+  def test_oneway(self):
+    for lane, offer in enumerate((RIGHT_ONLY, BOTH, LEFT_ONLY)):
+      with self.subTest(lane=lane):
+        self.assertEqual(self.find(ONEWAY, look(lane, 2 - lane), offer).lane, lane)
+
+  def test_oncoming_lane_is_not_ours(self):
+    self.assertEqual(self.find(TWOWAY, look(2, 1), RIGHT_ONLY).lane, 0)
+    self.assertEqual(self.find(TWOWAY, look(3, 0), LEFT_ONLY).lane, 1)
+
+  def test_unsure_without_evidence(self):
+    self.assertIsNone(self.find(ONEWAY, None).lane)
+    self.assertIsNone(self.find(ONEWAY, look(0, 2), RIGHT_ONLY, seconds=DT).lane)
+    self.assertIsNone(LaneFinder().lane)
+
+  def test_holds_at_a_red_light(self):
+    finder = self.find(ONEWAY, look(1, 1), BOTH)
+    for _ in range(600):
+      finder.update(ONEWAY, look(0, 2), NO_OFFER, 0.0, DT)
+    self.assertEqual(finder.lane, 1)
+
+  def test_follows_a_lane_change(self):
+    for change in (-1, 1):
+      with self.subTest(change=change):
+        finder = self.find(ONEWAY, look(1, 1), BOTH)
+        for center in np.array([0.0, -0.5, -1.0, -1.4, 1.4]) * change:
+          finder.update(ONEWAY, look(1, 1, center=float(center)), NO_OFFER, SPEED, DT)
+        self.assertEqual(int(finder._belief.argmax()), 1 + change)
+
+  def test_turn_bay_ahead(self):
+    # two lanes here, and one more on the left at the junction
+    lanes = Lanes(('left', '', ''), 2, True)
+    left, right = lanes.beside
+    self.assertEqual((left.tolist(), right.tolist()), ([0, 0, 1], [2, 1, 0]))
+    self.assertEqual(self.find(lanes, look(1, 0), LEFT_ONLY).lane, 2)
+    left, right = Lanes(('', '', 'right'), 2, True).beside
+    self.assertEqual((left.tolist(), right.tolist()), ([0, 1, 2], [1, 0, 0]))
+
+  def test_starts_over(self):
+    finder = self.find(ONEWAY, look(0, 2), RIGHT_ONLY)
+    finder.reset()
+    self.assertIsNone(finder.lane)
+    finder.update(TWOWAY, None, NO_OFFER, SPEED, DT)
+    self.assertLess(finder._belief.max(), CERTAIN)
+
+  def test_probabilities(self):
+    result = probabilities(seen(ONEWAY, look(1, 1), BOTH))
+    self.assertAlmostEqual(float(result.sum()), 1.0)
+    self.assertEqual(int(result.argmax()), 1)
+
+
+class TestStreetGuided(OpenpilotTestCase):
+  def test_own_lane_on_the_way_to_a_light(self):
+    guided = StreetGuided(StreetGuide(City()))
+    lanes = []
+    for north in np.arange(0.05, 1.5, SPEED * DT / BLOCK):
+      guided.guide.update(*place(0, north), 0, SPEED, DT)
+      guidance, lane = guided.update(look(3, 0), LEFT_ONLY, SPEED, DT)
+      lanes.append((north, lane, guidance))
+    self.assertTrue(any(lane == 1 for north, lane, _ in lanes if north < 0.95))
+    self.assertFalse(any(lane == 0 for _, lane, _ in lanes))
+    self.assertTrue(all(lane is None for _, lane, guidance in lanes if guidance is None))
+    self.assertTrue(any(lane is None for north, lane, _ in lanes if 0.95 < north < 1.1))  # a new block
+
+  def test_lane_change_offer(self):
+    for state, offer in ((0, NO_OFFER), (1, NO_OFFER), (6, LEFT_ONLY), (7, RIGHT_ONLY), (8, BOTH), (31, NO_OFFER)):
+      other_bits = ~(0x1F << 46) & (1 << 64) - 1
+      self.assertEqual(decode_offer((state << 46).to_bytes(8, 'little')), offer)
+      self.assertEqual(decode_offer((state << 46 | other_bits).to_bytes(8, 'little')), offer)
+
+  def test_message(self):
+    guidance = StreetGuidance('Main Street', 80.0, 0, LEFT, ['left', 'left;through', ''], {0, 1}, RIGHT)
+    msg = make_message(guidance, 2)
+    self.assertTrue(msg.valid)
+    out = msg.streetGuideSP
+    self.assertEqual((out.street, out.distance, out.turn, out.nextTurn, out.lane), ('Main Street', 80.0, LEFT, RIGHT, 2))
+    self.assertEqual((list(out.lanes), list(out.targetLanes)), (guidance.lanes, [0, 1]))
+    self.assertEqual(make_message(guidance, None).streetGuideSP.lane, -1)
+    self.assertFalse(make_message(None, None).valid)
