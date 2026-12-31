@@ -28,9 +28,7 @@ def make_message(guidance: Guidance | None):
     out.exitRef = guidance.exit_ref
     out.exitName = guidance.exit_name
     out.exitOnRoute = guidance.exit_on_route
-    if guidance.highlight is not None:
-      out.highlight = True
-      out.highlightLane = guidance.highlight
+    out.highlight = guidance.highlight
   return msg
 
 

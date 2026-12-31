@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from openpilot.common.test import OpenpilotTestCase
-from openpilot.sunnypilot.navd.highway_guide import HighwayGuide
+from openpilot.sunnypilot.navd.highway_guide import Guidance, HighwayGuide
 from openpilot.sunnypilot.navd.highway_guided import make_message
 from openpilot.sunnypilot.navd.highway_map import Branch, Edge, HighwayMap
 from openpilot.sunnypilot.navd.lane_estimator import EDGE_GAP, LaneEstimator, read_model
@@ -111,6 +111,17 @@ class TestLaneEstimator(OpenpilotTestCase):
     for center in (1.7, None, None, -1.7):
       self.look(estimator, DT, True, True, center, None, None)
     self.assertEqual(estimator.lane, 2)
+
+  def test_a_lane_change_can_be_missed_without_lines(self):
+    estimator = LaneEstimator()
+    estimator.set_edge(road(4))
+    self.look(estimator, 10, *view(1, 4))
+    self.look(estimator, 1.2, True, True, None, None, None)
+    self.look(estimator, 5, True, True, 0.0, None, None)  # fits both middle lanes
+    self.assertEqual(estimator.lane, 1)
+    self.assertFalse(estimator.certain)
+    self.look(estimator, 10, *view(1, 4))
+    self.assertTrue(estimator.certain)
 
   def test_certain_only_after_a_steady_view(self):
     estimator = LaneEstimator()
@@ -233,18 +244,24 @@ class TestHighwayGuide(OpenpilotTestCase):
 
   def test_highlights_the_lane_for_the_route(self):
     for lane_from_right in (0, 3):
-      highlighted = [g for g in self.drive(SFU, lane_from_right) if g.highlight is not None]
+      highlighted = [g for g in self.drive(SFU, lane_from_right) if g.highlight]
       self.assertTrue(highlighted)
       for g in highlighted:
-        assert g.lane is not None and g.highlight is not None
-        self.assertTrue(g.lane + g.highlight in g.target)
-        if g.prompt:
-          self.assertEqual(g.highlight, g.changes)
+        assert g.lane is not None
+        self.assertTrue(g.lane + g.changes in g.target)
+
+  def test_lanes_after_a_left_exit(self):
+    def junction(distance, lanes, stay):
+      into = next(e for e in self.map.edges if e.lanes == lanes and len(self.map.branches(e)) == 2 and self.map.lanes_to(e, self.map.main_branch(e)) == stay)
+      return Branch(distance, into, self.map.main_branch(into), [], stay)
+    guidance = Guidance(lanes=5)
+    HighwayGuide(self.map)._prepare(guidance, [junction(300, 5, {1, 2, 3, 4}), junction(700, 4, {0, 1, 2})], SPEED)
+    self.assertEqual(guidance.target, {1, 2, 3})
 
   def test_only_information_without_a_destination(self):
     guidance = self.drive(None, 1)
     self.assertTrue(any(g.exit_ref == '37' for g in guidance))
-    self.assertFalse(any(g.prompt or g.changes or g.exit_on_route or g.highlight is not None for g in guidance))
+    self.assertFalse(any(g.prompt or g.changes or g.exit_on_route or g.highlight for g in guidance))
 
   def test_lane_survives_a_slip_onto_a_ramp(self):
     before, ramp, main = next((e, r, m) for e in self.map.edges if e.road == 'motorway' and e.lanes == 3 and len(self.map.branches(e)) == 2
@@ -283,11 +300,10 @@ class TestHighwayGuide(OpenpilotTestCase):
     self.assertEqual(seen, {True, False})
 
   def test_message(self):
-    guidance = next(g for g in self.drive(SFU, 3) if g.highlight)
+    guidance = next(g for g in self.drive(SFU, 3) if g.highlight and g.changes)
     msg = make_message(guidance)
     self.assertTrue(msg.valid)
     self.assertEqual(msg.highwayGuideSP.laneChanges, guidance.changes)
     self.assertEqual(list(msg.highwayGuideSP.targetLanes), sorted(guidance.target))
     self.assertTrue(msg.highwayGuideSP.highlight)
-    self.assertEqual(msg.highwayGuideSP.highlightLane, guidance.highlight)
     self.assertFalse(make_message(None).valid)

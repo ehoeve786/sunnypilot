@@ -23,18 +23,13 @@ class Guidance:
   lanes: int = 0
   lane: int | None = None  # from the left, starting at 0
   target: set[int] = field(default_factory=set)  # lanes from the left that lead where the route goes, or to the next exit without one
-  changes: int = 0  # lane changes to make now, negative to the left
+  changes: int = 0  # lane changes to the nearest target lane on the route, negative to the left
   prompt: bool = False  # it's time to be in the target lanes
   distance: float = 0.0  # m to the exit
   exit_ref: str = ''
   exit_name: str = ''
   exit_on_route: bool = False  # the exit shown is the one to take
-  highlight: int | None = None  # the lane to color on the road, from the car's own, negative to the left
-
-
-def nearest_lane(lane: int, target: set[int]) -> int:
-  """Lanes to the nearest of the target ones, negative to the left."""
-  return min((other - lane for other in target), key=abs)
+  highlight: bool = False  # the car's lane is certain enough to color the nearest target lane on the road
 
 
 class HighwayGuide:
@@ -117,11 +112,8 @@ class HighwayGuide:
     junctions = [j for j in junctions if all(e.is_highway or e.is_link for e in (j.taken, *j.others))]
     if on_route:
       self._prepare(result, junctions, speed)
-      if result.lane is not None and result.target and self.estimator.certain:
-        change = nearest_lane(result.lane, result.target)
-        # don't lead into an HOV lane
-        if not (change and edge.hov_left and result.lane + change == 0):
-          result.highlight = change
+      into_hov = edge.hov_left and result.changes != 0 and result.lane == -result.changes
+      result.highlight = bool(result.target) and self.estimator.certain and not into_hov
     # the way off the main road to take, else the next exit passed
     leaving = next(((j, j.taken) for j in junctions if j.taken is not self.map.main_branch(j.into)), None)
     shown = leaving or next(((j, e) for j in junctions for e in j.others if e.is_link), None)
@@ -137,30 +129,25 @@ class HighwayGuide:
   def _prepare(self, result: Guidance, junctions: list[Branch], speed: float):
     """Fill in the lanes for the route and the lane changes left."""
     first: Branch | None = None
-    target: set[int] = set()
+    lanes = list(range(result.lanes))  # of this road, that stay on the route past the junctions so far
     for junction in junctions:
       if first is not None and junction.distance - first.distance > CLOSE_JUNCTIONS:
         break
-      lanes = self._lanes_here(result.lanes, junction, junction.lanes)
-      if not lanes or len(lanes) == result.lanes:
-        continue
-      if first is None:
-        first, target = junction, lanes
-      elif target & lanes:
-        target &= lanes
+      staying = self._lanes_here(len(lanes), junction, junction.lanes)
+      if staying and len(staying) < len(lanes):
+        first = first or junction
+        lanes = [lanes[lane] for lane in sorted(staying)]
     if first is None:
       self._prompted = None
       return
 
-    changes = nearest_lane(result.lane, target) if result.lane is not None else 0
+    changes = min((lane - result.lane for lane in lanes), key=abs) if result.lane is not None else 0
     lead = max(speed * (SETTLE_TIME + LANE_CHANGE_TIME * max(abs(changes), 1)), MIN_PROMPT_DISTANCE)
     # once shown it stays, though the lane changes left get fewer
     result.prompt = first.distance < lead or first.into is self._prompted
     self._prompted = first.into if result.prompt else None
-    if result.prompt:
-      result.changes = changes
     if result.prompt or first.distance < SHOW_DISTANCE:
-      result.target = target
+      result.target, result.changes = set(lanes), changes
 
   def _lanes_here(self, here: int, junction: Branch, lanes: set[int]) -> set[int]:
     """Lanes of the current road that become the given lanes at a junction. Lanes open on the side of the exit."""

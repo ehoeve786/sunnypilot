@@ -15,6 +15,7 @@ HOV_FLAG_ERROR = 0.4  # it often leaves out an HOV lane on the left
 DRIFT = 0.01  # 1/s, forgets slowly: lane changes can be missed and the map can be wrong
 JUMP = 2.0  # m, the lane center moves by a lane width when the car crosses a line
 JUMP_TIME = 1.0  # s, the model can lose the lines while the car is on one
+MISSED = 0.1  # chance of a lane change while they were lost for longer
 KNOWN = 0.8  # probability from which a lane counts as known
 HOLD = 0.4  # and below which the last known one is dropped
 CERTAIN = 0.95  # probability from which a lane is certain, once it stays there
@@ -135,9 +136,14 @@ class LaneEstimator:
 
   def _track_changes(self, dt: float, center: float | None):
     self._offset_age += dt
+    if self._offset is not None and self._offset_age >= JUMP_TIME:
+      self._offset = None
+      belief = np.pad(self.belief, 1)
+      self.belief = (1 - MISSED) * self.belief + MISSED / 2 * (belief[:-2] + belief[2:])
+      self.belief /= self.belief.sum()
     if center is None:
       return
-    last = self._offset if self._offset_age < JUMP_TIME else None
+    last = self._offset
     self._offset, self._offset_age = center, 0.0
     if last is None or abs(center - last) < JUMP or len(self.belief) == 1:
       return

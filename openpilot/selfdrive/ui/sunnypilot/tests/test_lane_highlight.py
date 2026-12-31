@@ -21,6 +21,9 @@ LINES = (-5.4, -1.8, 1.8, 5.4)  # m to the right
 FOCAL_LENGTH, CAMERA_HEIGHT = 2900.0, 1.2
 
 
+NO_CAR = SimpleNamespace(present=False)
+
+
 def car(distance: float, right: float = 0.0):
   return SimpleNamespace(present=True, dRel=distance, yRel=-right)
 
@@ -34,12 +37,14 @@ class TestLaneHighlight(OpenpilotTestCase):
     x = np.linspace(0, 100, 33, dtype=np.float32)
     renderer._lane_lines = [ModelPoints(raw_points=np.stack([x, np.full_like(x, y), np.full_like(x, CAMERA_HEIGHT)], axis=1)) for y in LINES]
     renderer._lane_line_probs = np.full(4, 0.9)
+    renderer._camera_offset, renderer._path_half_width = 0.0, 0.9
     self.renderer = renderer
 
-    self.guide = SimpleNamespace(highlight=True, highlightLane=0)
+    self.guide = SimpleNamespace(highlight=True, laneChanges=0)
     self.selfdrive = SimpleNamespace(alertSize=log.SelfdriveState.AlertSize.none)
-    services = {'highwayGuideSP': self.guide, 'selfdriveState': self.selfdrive}
-    self.sm = mock.MagicMock(alive={'highwayGuideSP': True}, valid={'highwayGuideSP': True})
+    self.radar = SimpleNamespace()
+    services = {'highwayGuideSP': self.guide, 'selfdriveState': self.selfdrive, 'radarState': self.radar}
+    self.sm = mock.MagicMock(alive={'highwayGuideSP': True}, valid={'highwayGuideSP': True, 'radarState': True})
     self.sm.__getitem__.side_effect = services.__getitem__
     self.ui_state = SimpleNamespace(sm=self.sm, lane_highlight=True)
     self.shapes: list[np.ndarray] = []
@@ -48,28 +53,27 @@ class TestLaneHighlight(OpenpilotTestCase):
       patcher.start()
       self.addCleanup(patcher.stop)
 
-  def draw(self, lane: int = 0, leads=()) -> list[np.ndarray]:
-    self.guide.highlightLane = lane
+  def draw(self, lane: int = 0, leads=(NO_CAR, NO_CAR)) -> list[np.ndarray]:
+    self.guide.laneChanges = lane
+    self.radar.leadOne, self.radar.leadTwo = leads
     self.shapes.clear()
     highlight = LaneHighlight()
-    highlight.update(self.renderer, leads)
+    highlight.update(self.renderer)
     highlight.draw(rl.Rectangle(0, 0, WIDTH, HEIGHT))
     return self.shapes
 
-  def across(self, shape: np.ndarray) -> tuple[float, float]:
-    """The farthest left and right a shape reaches on the road, m."""
-    right = (shape[:, 0] - WIDTH / 2) * CAMERA_HEIGHT / (shape[:, 1] - HEIGHT / 2)
-    return right.min(), right.max()
+  @staticmethod
+  def across(shape: np.ndarray) -> np.ndarray:
+    """How far to the right the points of a shape are on the road, m."""
+    return (shape[:, 0] - WIDTH / 2) * CAMERA_HEIGHT / (shape[:, 1] - HEIGHT / 2)
 
   def test_stays_inside_the_lane(self):
     for lane in (-1, 0, 1):
       with self.subTest(lane=lane):
-        shapes = self.draw(lane)
-        self.assertEqual(len(shapes), 1 if lane else 2)
-        for shape in shapes:
-          left, right = self.across(shape)
-          self.assertGreater(left, LINES[1 + lane])
-          self.assertLess(right, LINES[2 + lane])
+        left, right = (self.across(shape) for shape in self.draw(lane))
+        middle = lane * 3.6
+        self.assertTrue(LINES[1 + lane] < left.min() < left.max() < middle - 0.9)  # beside the path
+        self.assertTrue(middle + 0.9 < right.min() < right.max() < LINES[2 + lane])
 
   def test_arrows_when_further_over(self):
     for lane, count in ((2, 2), (-3, 3), (5, 3)):
@@ -77,20 +81,18 @@ class TestLaneHighlight(OpenpilotTestCase):
         arrows = self.draw(lane)
         self.assertEqual(len(arrows), count)
         for arrow in arrows:
-          left, right = self.across(arrow)
-          self.assertTrue(LINES[1] < left < right < LINES[2])
-          tip = (arrow[1, 0] - WIDTH / 2) * CAMERA_HEIGHT / (arrow[1, 1] - HEIGHT / 2)
-          back = (arrow[0, 0] - WIDTH / 2) * CAMERA_HEIGHT / (arrow[0, 1] - HEIGHT / 2)
-          self.assertGreater((tip - back) * lane, 0)
+          right = self.across(arrow)
+          self.assertTrue(LINES[1] < right.min() < right.max() < LINES[2])
+          self.assertGreater((right[1] - right[0]) * lane, 0)  # the tip and the end behind it
 
   def test_ends_before_the_cars_in_the_lane(self):
     def reach(shapes):
       return max(FOCAL_LENGTH * CAMERA_HEIGHT / (shape[:, 1].min() - HEIGHT / 2) for shape in shapes)
     self.assertGreater(reach(self.draw()), 50)
-    self.assertLess(reach(self.draw(leads=(car(30),))), 30)
-    self.assertGreater(reach(self.draw(1, leads=(car(30),))), 50)
+    self.assertLess(reach(self.draw(leads=(car(30), NO_CAR))), 30)
+    self.assertGreater(reach(self.draw(1, leads=(car(30), NO_CAR))), 50)
     self.assertLess(reach(self.draw(1, leads=(car(80), car(30, right=3.6)))), 30)
-    self.assertFalse(self.draw(leads=(car(10),)))
+    self.assertFalse(self.draw(leads=(car(10), NO_CAR)))
 
   def test_blank_when_anything_is_in_doubt(self):
     self.assertTrue(self.draw())
@@ -102,8 +104,8 @@ class TestLaneHighlight(OpenpilotTestCase):
     for thing, name, value in doubts:
       with self.subTest(name), mock.patch.object(thing, name, value):
         self.assertFalse(self.draw())
-    for state in (self.sm.alive, self.sm.valid):
-      with mock.patch.dict(state, highwayGuideSP=False):
+    for state, name in ((self.sm.alive, 'highwayGuideSP'), (self.sm.valid, 'highwayGuideSP'), (self.sm.valid, 'radarState')):
+      with mock.patch.dict(state, {name: False}):
         self.assertFalse(self.draw())
 
     self.renderer._lane_line_probs[3] = 0.2
@@ -111,6 +113,24 @@ class TestLaneHighlight(OpenpilotTestCase):
     self.assertFalse(self.draw(1))
     self.renderer._lane_lines[0].raw_points[:, 1] = -9.0  # too wide for one lane
     self.assertFalse(self.draw(-1))
+
+  def test_gone_at_once_without_an_update(self):
+    self.draw()
+    highlight = LaneHighlight()
+    highlight.update(self.renderer)
+    rect = rl.Rectangle(0, 0, WIDTH, HEIGHT)
+    highlight.draw(rect)
+    self.sm.alive['highwayGuideSP'] = False
+    self.shapes.clear()
+    highlight.draw(rect)
+    self.assertFalse(self.shapes)
+
+  def test_camera_offset_changes_nothing(self):
+    self.renderer._camera_offset = 0.35
+    for line in self.renderer._lane_lines:
+      line.raw_points[:, 1] += 0.35 + 0.7  # drives 0.7 m to the left
+    self.assertTrue(self.draw())
+    self.assertFalse(self.draw(leads=(car(10, right=-1.6), NO_CAR)))
 
   def test_blank_while_crossing_a_line(self):
     for line in self.renderer._lane_lines:

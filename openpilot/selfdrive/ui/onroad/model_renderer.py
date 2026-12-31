@@ -114,7 +114,7 @@ class ModelRenderer(Widget, ChevronMetrics, ModelRendererSP):
       self._update_model(lead_one, path_x_array)
       if render_lead_indicator:
         self._update_leads(radar_state, path_x_array)
-      self.lane_highlight.update(self, (radar_state.leadOne, radar_state.leadTwo) if radar_state else ())
+      self.lane_highlight.update(self)
       self._transform_dirty = False
 
     # Draw elements
