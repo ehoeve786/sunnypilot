@@ -24,6 +24,7 @@ BLOCKED_PARAMS = {
   "GithubSshKeys",   # Direct SSH key injection
   "HasAcceptedTerms",
   "HasAcceptedTermsSP",
+  "HomeRoute",  # Reads the car's destination from home
   "OnroadCycleRequested",      # Prevent remote cycle trigger
   "ParamsVersion",         # Device-managed version counter
   "SunnylinkEnabled",  # Only on the device, after its consent page

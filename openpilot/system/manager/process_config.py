@@ -80,10 +80,15 @@ def canlens_bridge(started: bool, params: Params, CP: car.CarParams) -> bool:
 def highway_lane_guide(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and params.get_bool("HighwayLaneGuide")
 
+def route_used(params: Params) -> bool:
+  return params.get_bool("HighwayLaneGuide") or params.get_bool("NavigationEnabled")
+
 def tesla_route(started: bool, params: Params, CP: car.CarParams) -> bool:
   # also offroad: the route is often set before the first shift out of Park
-  used = params.get_bool("HighwayLaneGuide") or params.get_bool("NavigationEnabled")
-  return used and params.get_bool("TeslaRoute") and params.get_bool("BluetoothAllowed")
+  return route_used(params) and params.get_bool("TeslaRoute") and params.get_bool("BluetoothAllowed")
+
+def home_route(started: bool, params: Params, CP: car.CarParams) -> bool:
+  return route_used(params) and params.get_bool("HomeRoute")
 
 def github_uploads(started: bool, params: Params, CP: car.CarParams) -> bool:
   return params.get_bool("GithubUploads")
@@ -220,6 +225,7 @@ procs += [
 
   PythonProcess("highway_guided", "openpilot.sunnypilot.navd.highway_guided", highway_lane_guide),
   PythonProcess("tesla_routed", "openpilot.sunnypilot.navd.tesla.tesla_routed", tesla_route, enabled=not PC),
+  PythonProcess("home_routed", "openpilot.sunnypilot.navd.home_routed", home_route, enabled=not PC),
 
   PythonProcess("bluetooth_manager", "openpilot.sunnypilot.system.ble.bluetooth_manager", bluetooth_ready, enabled=not PC),
 ]

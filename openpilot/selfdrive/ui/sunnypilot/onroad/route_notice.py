@@ -22,10 +22,18 @@ HEIGHT = 90
 BOTTOM = 70
 NOTICES = {  # by status: text and seconds
   "route": (lambda: tr("Route received from your car"), 4.0),
+  "home": (lambda: tr("Route received from home"), 4.0),
   "missed": (lambda: tr("Route not received. Set it again on the car's screen."), 15.0),
   "phone": (lambda: tr("Close the sunnylink app so your route can be read"), 15.0),
   "not_paired": (lambda: tr("Add the car key in Settings > Vehicle to read your route"), 15.0),
 }
+
+
+def notice_status(car: str | None, home: str | None) -> str | None:
+  if home == "route":
+    return "home"
+  # no need to ask for anything while home covers for Bluetooth
+  return None if home in ("no_route", "standby", "idle") and car != "route" else car
 
 
 class RouteNoticeRenderer(Widget):
@@ -38,8 +46,9 @@ class RouteNoticeRenderer(Widget):
     self._until = 0.0
 
   def _update_state(self):
-    if ui_state.tesla_route_status != self._status:
-      self._status = ui_state.tesla_route_status
+    status = notice_status(ui_state.tesla_route_status, ui_state.home_route_status)
+    if status != self._status:
+      self._status = status
       self._until = time.monotonic() + NOTICES[self._status][1] if self._status in NOTICES else 0.0
 
   def _render(self, rect: rl.Rectangle):
