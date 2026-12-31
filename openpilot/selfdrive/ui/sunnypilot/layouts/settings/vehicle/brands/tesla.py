@@ -8,7 +8,20 @@ from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.vehicle.brands.base import BrandSettings
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.multilang import tr
-from openpilot.system.ui.sunnypilot.widgets.list_view import multiple_button_item_sp, toggle_item_sp
+from openpilot.system.ui.sunnypilot.widgets.list_view import button_item_sp, multiple_button_item_sp, toggle_item_sp
+
+ROUTE_STATUS = {
+  "route": lambda: tr("Route received"),
+  "no_route": lambda: tr("Connected, no route set"),
+  "missed": lambda: tr("Set the route again"),
+  "pairing": lambda: tr("Tap your key card on the console"),
+  "not_paired": lambda: tr("Key not added"),
+  "phone": lambda: tr("Close the sunnylink app"),
+  "searching": lambda: tr("Looking for the car"),
+  "no_car": lambda: tr("Car not found"),
+  "no_answer": lambda: tr("The car doesn't answer"),
+}
+
 
 class TeslaSettings(BrandSettings):
   def __init__(self):
@@ -27,9 +40,25 @@ class TeslaSettings(BrandSettings):
       enabled=ui_state.is_offroad,
       param="E2EDistanceControl",
     )
-    self.items = [self.coop_steering_toggle, self.mads_screen_button, self.distance_control_toggle]
+    self.route_toggle = toggle_item_sp(
+      tr("Route From the Car (Beta)"),
+      tr("Reads the destination you set on the car's screen over Bluetooth, for the Highway Lane Guide. Needs Bluetooth on. " +
+         "It uses a key that can only read, and it can't connect while the sunnylink app is connected."),
+      param="TeslaRoute",
+    )
+    self.route_key_button = button_item_sp(
+      tr("Car Key"), tr("ADD"),
+      tr("Asks the car to add a read-only key for this device. Turn the car on, press Add, tap your key card on the console " +
+         "and confirm on the car's screen. Remove it in the car under Controls > Locks."),
+      callback=lambda: ui_state.params.put_bool("TeslaRoutePair", True),
+      enabled=lambda: ui_state.started and ui_state.tesla_route_status == "not_paired",
+    )
+    self.route_key_button.action_item.set_value(lambda: ROUTE_STATUS.get(ui_state.tesla_route_status or "", lambda: "")())
+    self.items = [self.coop_steering_toggle, self.mads_screen_button, self.distance_control_toggle, self.route_toggle, self.route_key_button]
 
   def update_settings(self):
+    self.route_key_button.set_visible(ui_state.params.get_bool("TeslaRoute"))
+
     coop_steering_desc = (
       f"{tr('Converts light steering input into steering-wheel rotation.')}<br>" +
       f"{tr('The faster you go, the stiffer the steering gets.')}"

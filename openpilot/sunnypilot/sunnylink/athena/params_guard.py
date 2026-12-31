@@ -27,6 +27,8 @@ BLOCKED_PARAMS = {
   "OnroadCycleRequested",      # Prevent remote cycle trigger
   "ParamsVersion",         # Device-managed version counter
   "SunnylinkEnabled",  # Only on the device, after its consent page
+  "TeslaRoute",  # Reads the car over Bluetooth
+  "TeslaRoutePair",  # Adds a key to the car
 }
 
 

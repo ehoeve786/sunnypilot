@@ -80,6 +80,10 @@ def canlens_bridge(started: bool, params: Params, CP: car.CarParams) -> bool:
 def highway_lane_guide(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and params.get_bool("HighwayLaneGuide")
 
+def tesla_route(started: bool, params: Params, CP: car.CarParams) -> bool:
+  used = params.get_bool("HighwayLaneGuide") or params.get_bool("NavigationEnabled")
+  return started and used and CP.brand == "tesla" and params.get_bool("TeslaRoute") and params.get_bool("BluetoothAllowed")
+
 def github_uploads(started: bool, params: Params, CP: car.CarParams) -> bool:
   return params.get_bool("GithubUploads")
 
@@ -110,6 +114,8 @@ def bluetooth_ready(started: bool, params: Params, CP: car.CarParams) -> bool:
   if not params.get_bool("BluetoothAllowed"):
     # once more after Bluetooth is turned off, to release the adapter it keeps attached between uses
     return params.get_bool("BluetoothEnabled")
+  if tesla_route(started, params, CP):
+    return True
   # bluetooth_manager moves on in this order, writing the next one before it clears the last: read them in the same order
   return (params.get("SunnylinkLocalConnectPhoneRequest") is not None or
           (params.get("SunnylinkLocalConnectPhoneWindow") or {}).get("state", "closed") != "closed" or
@@ -212,6 +218,7 @@ procs += [
   PythonProcess("gps_fuser", "openpilot.sunnypilot.selfdrive.locationd.gps_fuser", only_onroad),
 
   PythonProcess("highway_guided", "openpilot.sunnypilot.navd.highway_guided", highway_lane_guide),
+  PythonProcess("tesla_routed", "openpilot.sunnypilot.navd.tesla.tesla_routed", tesla_route, enabled=not PC),
 
   PythonProcess("bluetooth_manager", "openpilot.sunnypilot.system.ble.bluetooth_manager", bluetooth_ready, enabled=not PC),
 ]
