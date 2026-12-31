@@ -164,7 +164,7 @@ class LaneFinder:
       self._centers.clear()
     self._lanes = lanes
 
-    distance = speed * dt
+    distance = max(speed, 0.0) * dt  # below 0 in reverse
     if view is not None:
       self._looked += distance
       self._move(self._lane_change(view.center, speed))

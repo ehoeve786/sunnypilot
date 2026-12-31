@@ -4,9 +4,11 @@ import math
 from array import array
 from dataclasses import dataclass, field
 
+import numpy as np
+
 from openpilot.sunnypilot.navd.highway_map import angle_diff
 from openpilot.sunnypilot.navd.lane_arrows import BUS, LEFT, RIGHT, STRAIGHT, UNKNOWN, lanes_to
-from openpilot.sunnypilot.navd.street_map import LIGHT, SECONDARY, StreetMap, StreetMatch
+from openpilot.sunnypilot.navd.street_map import LIGHT, SECONDARY, TURN, StreetMap, StreetMatch
 
 MIN_MATCH_SPEED = 3.0  # m/s, below it the GPS bearing means nothing
 JUMP_COST = 12.0  # m, for a street that doesn't lead on from the last one
@@ -19,6 +21,8 @@ UNCLEAR_TIME = 2.0  # s without one before it goes away
 OFF_ROUTE_TIME = 3.0  # s
 RETRY_TIME = 10.0  # s, when there's no way to the destination
 LOST_TIME = 5.0  # s without a street nearby
+RAMP_DISTANCE = 600.0  # m to the street that one without a name leads to
+KEEP_NAME_DISTANCE = 100.0  # m the last street still shows without a clear position, if the car doesn't turn off
 
 LIGHT_DISTANCE = 200.0  # m
 TURN_DISTANCE = 200.0  # m, or more when it's fast
@@ -39,7 +43,7 @@ class Turn:
 
 @dataclass
 class StreetGuidance:
-  street: str  # the one to turn onto, the one crossed, or the one the car is on
+  street: str  # the one to turn onto or crossed, or that a street without a name leads to
   distance: float  # m to the junction
   approach: int  # the street before it, or the one the car is on
   turn: int = STRAIGHT
@@ -47,6 +51,8 @@ class StreetGuidance:
   target: set[int] = field(default_factory=set)  # lanes from the left, starting at 0, that go where the route does
   next_turn: int = STRAIGHT  # shortly after this junction
   here: bool = False  # just the street the car is on and its lanes. The distance is to the next turn, 0 when none is near
+  current: str = ''  # the street the car is on
+  name_only: bool = False  # the position isn't clear, so the lanes aren't known either
 
 
 class StreetGuide:
@@ -62,6 +68,9 @@ class StreetGuide:
     self._off_route = 0.0
     self._no_route = 0.0  # s until the next try
     self._lost = 0.0
+    self._last_name = ''
+    self._last_heading: float | None = None
+    self._since_name = 0.0  # m
     self._times: array | None = None  # to the destination, per street
     self._times_final = False  # they don't depend on where the car is
 
@@ -78,12 +87,35 @@ class StreetGuide:
   def lose_position(self):
     self.match = None
     self._steady = 0.0
+    self._last_name = ''
 
   @property
   def steady(self) -> bool:
     return self._steady >= STEADY_TIME
 
   def update(self, latitude: float, longitude: float, bearing: float, speed: float, dt: float):
+    point = self.map.to_local(latitude, longitude)
+    self._update_match(point, bearing, speed, dt)
+    self._update_name(point, bearing, speed, dt)
+
+  def _update_name(self, point: np.ndarray, bearing: float, speed: float, dt: float):
+    """Keeps the name of the street for while the position isn't clear."""
+    moving = speed >= MIN_MATCH_SPEED
+    if self.match is None:
+      self._last_name = '' if moving else self.map.name_beside(point)
+      self._last_heading = None
+      return
+    name = self.map.street_name(self.match.edge) if not self.map.is_highway(self.match.edge) else ''
+    if (self.steady and name) or self._last_heading is None:
+      self._last_name = name if self.steady or name == self._last_name else ''  # not steady when it just started moving
+      self._last_heading, self._since_name = self.match.heading, 0.0
+      return
+    self._since_name += abs(speed) * dt
+    turned = moving and abs(angle_diff(bearing, self._last_heading)) > TURN
+    if turned or self._since_name > KEEP_NAME_DISTANCE:
+      self._last_name = ''
+
+  def _update_match(self, point: np.ndarray, bearing: float, speed: float, dt: float):
     if speed < MIN_MATCH_SPEED:
       # standing at a light: the last clear position still holds
       if self.match is None or speed < 0.5:
@@ -91,7 +123,6 @@ class StreetGuide:
       heading = self.match.heading
     else:
       heading = bearing
-    point = self.map.to_local(latitude, longitude)
     found = self.map.near(point, heading)
     reachable = self._reachable(self.match.edge) if self.match is not None else {}
     for match in found:
@@ -220,14 +251,14 @@ class StreetGuide:
   def is_ahead(self, street: int) -> bool:
     return self.match is not None and street in self._path_ahead(self.match.edge)[0]
 
-  def _path_ahead(self, street: int) -> tuple[list[int], list[Turn]]:
+  def _path_ahead(self, street: int, reach: float = LIGHT_DISTANCE) -> tuple[list[int], list[Turn]]:
     """The streets ahead and the turns on them, along the route or else straight on."""
     if self.route is not None and street in self.route:
       at = self.route.index(street)
       return self.route[at:], [Turn(t.approach - at, t.exit - at, t.side) for t in self.turns if t.approach >= at]
     path = [street]
     distance = 0.0
-    while distance < LIGHT_DISTANCE:
+    while distance < reach:
       onto = self.map.straight_on(path[-1])
       if onto is None or onto in path:
         break
@@ -236,20 +267,41 @@ class StreetGuide:
     return path, []
 
   def guidance(self, speed: float) -> StreetGuidance | None:
-    """What to show, or None when the position isn't clear."""
-    if self.match is None or not self.steady or self.map.is_highway(self.match.edge):
+    """What to show, or None when not even the street is known."""
+    if self.match is None or not self.steady:
+      return StreetGuidance('', 0.0, -1, here=True, current=self._last_name, name_only=True) if self._last_name else None
+    if self.map.is_highway(self.match.edge):
       return None
     along = self.match.along
     path, turns = self._path_ahead(self.match.edge)
     reach = max(TURN_DISTANCE, speed * TURN_TIME)
-    return self._at_junction(path, along, turns, reach) or self._on_street(path, along, turns, reach)
+    result = self._at_junction(path, along, turns, reach) or self._on_street(path, along, turns, reach)
+    name, distance = self._first_name(path[0], along)
+    if distance <= 0 or name == self._last_name:  # some streets have a piece without a name
+      result.current = name
+    elif result.here:
+      if result.distance > distance + JUNCTION_LENGTH:
+        result.next_turn = STRAIGHT  # it's after that street
+      result.street, result.distance = name, distance
+    return result if result.current or result.street or not result.here else None
 
-  def _on_street(self, path: list[int], along: float, turns: list[Turn], reach: float) -> StreetGuidance | None:
+  def _first_name(self, street: int, along: float) -> tuple[str, float]:
+    """The first street with a name from here on, and the distance to it, 0 or less for the one the car is on."""
+    path, _ = self._path_ahead(street, RAMP_DISTANCE)
+    distance = -along
+    for i, edge in enumerate(path):
+      name = self.map.street_name(edge)
+      if name:
+        guess = self.route is not None and street in self.route and not self._is_certain(path, i)
+        return ('', distance) if guess else (name, distance)
+      distance += self.map.length[edge]
+      if distance > RAMP_DISTANCE:
+        break
+    return '', distance
+
+  def _on_street(self, path: list[int], along: float, turns: list[Turn], reach: float) -> StreetGuidance:
     street = path[0]
-    name = self.map.street_name(street)
-    if not name:
-      return None
-    result = StreetGuidance(name, 0.0, street, lanes=[UNKNOWN] * self.map.lanes[street], here=True)
+    result = StreetGuidance('', 0.0, street, lanes=[UNKNOWN] * self.map.lanes[street], here=True)
     if turns:
       distance = sum(self.map.length[e] for e in path[:turns[0].approach + 1]) - along
       if distance < reach and self._is_certain(path, turns[0].exit):

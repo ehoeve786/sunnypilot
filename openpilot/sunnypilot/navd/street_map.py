@@ -25,6 +25,7 @@ LIGHT, STOP = 1, 2  # what stands at the end of a road
 
 CELL = 60.0  # m, lookup grid
 MATCH_DISTANCE = 25.0  # m
+BESIDE_DISTANCE, OTHER_STREET = 12.0, 12.0  # m to the street the car stands at, and how much further any other one is
 MATCH_ANGLE = 50.0  # deg
 ANGLE_COST = 0.25  # m per deg
 NEAR_GOAL = (25.0, 60.0, 150.0)  # m from the destination, the first distance with a street counts
@@ -180,10 +181,22 @@ class StreetMap:
     """A short link that is all part of one turn."""
     return ROADS[self.road[edge]] in SLIP_LANES and self.length[edge] < MAX_SLIP_LANE
 
+  def _segments_near(self, point: np.ndarray) -> np.ndarray:
+    cell = self._cell(*np.floor(point / CELL).astype(int))
+    return self._cell_segments[np.searchsorted(self._cells, cell):np.searchsorted(self._cells, cell, side='right')]
+
+  def name_beside(self, point: np.ndarray) -> str:
+    """The name of the street right there, whatever the heading. Empty when it could be another one."""
+    found = self._segments_near(point)
+    offset = self._project(found, point)[1]
+    closest = offset.min(initial=np.inf)
+    roads = {2 * int(road) for road in self._owner[found[offset <= closest + OTHER_STREET]]}
+    names = {'' if self.is_highway(edge) else self.street_name(edge) for edge in roads}
+    return names.pop() if len(names) == 1 and closest < BESIDE_DISTANCE else ''
+
   def near(self, point: np.ndarray, heading: float) -> list[StreetMatch]:
     """The streets around a position, best first."""
-    cell = self._cell(*np.floor(point / CELL).astype(int))
-    found = self._cell_segments[np.searchsorted(self._cells, cell):np.searchsorted(self._cells, cell, side='right')]
+    found = self._segments_near(point)
     if not len(found):
       return []
     along, offset = self._project(found, point)

@@ -547,7 +547,7 @@ struct HighwayGuideSP @0xc2243c65e0340384 {
 }
 
 struct StreetGuideSP @0x9ccdc8676701b412 {
-  street @0 :Text;  # to turn onto, or the one crossed
+  street @0 :Text;  # to turn onto or crossed, or that a street without a name leads to
   distance @1 :Float32;  # m to the junction
   turn @2 :Int8;  # -1 left, 0 straight on, 1 right
   nextTurn @3 :Int8;  # shortly after this junction
@@ -555,6 +555,8 @@ struct StreetGuideSP @0x9ccdc8676701b412 {
   targetLanes @5 :List(UInt8);  # from the left starting at 0, that go where the route does
   lane @6 :Int8;  # the car's, from the left starting at 0, -1 when unknown
   here @7 :Bool;  # just the street the car is on and its lanes, with the distance to nextTurn
+  current @8 :Text;  # the street the car is on, empty when it has no name
+  nameOnly @9 :Bool;  # the position isn't clear, so just current
 }
 
 struct CustomReserved13 @0xcd96dafb67a082d0 {
