@@ -114,11 +114,13 @@ class ModelRenderer(Widget, ChevronMetrics, ModelRendererSP):
       self._update_model(lead_one, path_x_array)
       if render_lead_indicator:
         self._update_leads(radar_state, path_x_array)
+      self.lane_highlight.update(self)
       self._transform_dirty = False
 
     # Draw elements
     self._draw_lane_lines()
     self._draw_path()
+    self.lane_highlight.draw(self._rect)
     self.blendful.draw(self._rect)
 
     if render_lead_indicator and radar_state:

@@ -55,7 +55,7 @@ class TeslaSettings(BrandSettings):
     )
     self.route_toggle = toggle_item_sp(
       tr("Route From the Car (Beta)"),
-      tr("Reads the destination you set on the car's screen over Bluetooth, for the Highway Lane Guide. Needs Bluetooth on. " +
+      tr("Reads the destination you set on the car's screen over Bluetooth, for the Highway Lane Guide and Highlight. Needs Bluetooth on. " +
          "It uses a key that can only read. While you're in the car, it and the sunnylink app can't both be connected."),
       param="TeslaRoute",
     )
@@ -69,7 +69,7 @@ class TeslaSettings(BrandSettings):
     self.route_key_button.action_item.set_value(lambda: ROUTE_STATUS.get(ui_state.tesla_route_status or "", lambda: "")())
     self.home_toggle = toggle_item_sp(
       tr("Route From Home Assistant (Beta)"),
-      tr("Reads the car's destination from your Home Assistant when Bluetooth doesn't have it, for the Highway Lane Guide."),
+      tr("Reads the car's destination from your Home Assistant when Bluetooth doesn't have it, for the Highway Lane Guide and Highlight."),
       param="HomeRoute",
     )
     self.home_link_button = button_item_sp(

@@ -15,8 +15,11 @@ HOV_FLAG_ERROR = 0.4  # it often leaves out an HOV lane on the left
 DRIFT = 0.01  # 1/s, forgets slowly: lane changes can be missed and the map can be wrong
 JUMP = 2.0  # m, the lane center moves by a lane width when the car crosses a line
 JUMP_TIME = 1.0  # s, the model can lose the lines while the car is on one
+MISSED = 0.15  # chance of a lane change while they were lost for longer
 KNOWN = 0.8  # probability from which a lane counts as known
 HOLD = 0.4  # and below which the last known one is dropped
+CERTAIN = 0.95  # probability from which a lane is certain, once it stays there
+CERTAIN_TIME = 2.0  # s
 
 
 class LaneEstimator:
@@ -26,15 +29,22 @@ class LaneEstimator:
     self._offset: float | None = None
     self._offset_age = 0.0
     self.lane: int | None = None  # None when unknown
+    self._certain_time = 0.0
 
   @property
   def lane_from_left(self) -> int | None:
     return None if self.lane is None else len(self.belief) - 1 - self.lane
 
+  @property
+  def certain(self) -> bool:
+    """Stricter than a known lane, for what is drawn onto the road itself."""
+    return self.lane is not None and self._certain_time >= CERTAIN_TIME
+
   def reset(self, edge: Edge | None, belief: np.ndarray | None = None):
     """Start over on a road, with every lane as likely unless a belief is given."""
     self.edge = edge
     self.lane = None
+    self._certain_time = 0.0
     self._offset = None
     n = max(edge.lanes, 1) if edge is not None else 1
     self.belief = np.full(n, 1 / n) if belief is None else belief
@@ -65,6 +75,8 @@ class LaneEstimator:
       if belief.sum() < 0.05:  # the car went where its lane doesn't lead: the lane was wrong
         belief = np.ones(m)
     self.belief = self._resize(belief / belief.sum(), n, last, min(lanes_joining, max(n - m, 0)))
+    if n != last.lanes:
+      self._certain_time = 0.0
     self.lane = None
     self._pick_lane()
 
@@ -99,6 +111,10 @@ class LaneEstimator:
     left_gap, right_gap: m from the lane line to the road edge, None when the model isn't sure.
     """
     self._track_changes(dt, center)
+    self._weigh(dt, left_lane, right_lane, left_gap, right_gap)
+    self._certain_time = self._certain_time + dt if self._offset is not None and self.belief.max() >= CERTAIN else 0.0
+
+  def _weigh(self, dt: float, left_lane: bool | None, right_lane: bool | None, left_gap: float | None, right_gap: float | None):
     n = len(self.belief)
     if n == 1:
       return
@@ -119,13 +135,19 @@ class LaneEstimator:
     self._pick_lane()
 
   def _track_changes(self, dt: float, center: float | None):
-    self._offset_age += dt
+    lost, self._offset_age = self._offset_age, self._offset_age + dt
+    if lost < JUMP_TIME <= self._offset_age:
+      self._offset = None
+      belief = np.pad(self.belief, 1)
+      self.belief = (1 - MISSED) * self.belief + MISSED / 2 * (belief[:-2] + belief[2:])
+      self.belief /= self.belief.sum()
     if center is None:
       return
-    last = self._offset if self._offset_age < JUMP_TIME else None
+    last = self._offset
     self._offset, self._offset_age = center, 0.0
     if last is None or abs(center - last) < JUMP or len(self.belief) == 1:
       return
+    self._certain_time = 0.0
     # crossing the left line makes the new lane's center jump to the left
     moved = np.zeros_like(self.belief)
     if center < last:

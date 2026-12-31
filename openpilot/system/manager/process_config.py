@@ -77,11 +77,14 @@ def use_copyparty(started, params, CP: car.CarParams) -> bool:
 def canlens_bridge(started: bool, params: Params, CP: car.CarParams) -> bool:
   return params.get_bool("CanLensBridge")
 
+def lane_guide_used(params: Params) -> bool:
+  return params.get_bool("HighwayLaneGuide") or params.get_bool("HighwayLaneHighlight")
+
 def highway_lane_guide(started: bool, params: Params, CP: car.CarParams) -> bool:
-  return started and params.get_bool("HighwayLaneGuide")
+  return started and lane_guide_used(params)
 
 def route_used(params: Params) -> bool:
-  return params.get_bool("HighwayLaneGuide") or params.get_bool("NavigationEnabled")
+  return lane_guide_used(params) or params.get_bool("NavigationEnabled")
 
 def tesla_route(started: bool, params: Params, CP: car.CarParams) -> bool:
   # also offroad: the route is often set before the first shift out of Park

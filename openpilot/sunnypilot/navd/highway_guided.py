@@ -28,6 +28,7 @@ def make_message(guidance: Guidance | None):
     out.exitRef = guidance.exit_ref
     out.exitName = guidance.exit_name
     out.exitOnRoute = guidance.exit_on_route
+    out.highlight = guidance.highlight
   return msg
 
 

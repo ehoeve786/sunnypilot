@@ -64,6 +64,14 @@ class VisualsLayout(Widget):
            "<br>It never steers or changes lanes. Map data from OpenStreetMap contributors."),
         None,
       ),
+      "HighwayLaneHighlight": (
+        lambda: tr("Highway Lane Highlight (Beta)"),
+        tr("Colors the lane to be in for your route on the road itself, on highways around Vancouver. " +
+           "Arrows point sideways when it is more than one lane over. Stays blank when your lane isn't certain. " +
+           "Needs a destination, on a Tesla from Route From the Car under Vehicle." +
+           "<br>It never steers or changes lanes. Always check the road yourself."),
+        None,
+      ),
       "GreenLightAlert": (
         lambda: tr("Green Traffic Light Alert (Beta)"),
         tr("A chime and on-screen alert will play when the traffic light you are waiting for " +
