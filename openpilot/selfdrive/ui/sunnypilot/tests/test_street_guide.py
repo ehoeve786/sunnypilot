@@ -40,6 +40,7 @@ class TestStreetGuideRenderer(OpenpilotTestCase):
       (['left', 'left', 'through'], "2 left lanes turn off"),
       (['left', 'through', 'right'], "Outer lanes turn off"),
       (['', '', BUS], ""),
+      ([UNKNOWN, UNKNOWN], ""),
     ):
       with self.subTest(text):
         self.assertEqual(light_text(guide(lanes=lanes)), text)
@@ -74,6 +75,13 @@ class TestStreetGuideRenderer(OpenpilotTestCase):
         for call in triangle.call_args_list:
           a, b, c = call.args[0]
           self.assertLess((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x), 0)  # raylib leaves out the others
+
+  def test_usual_arrows_are_dimmed(self):
+    with mock.patch.object(street_guide, 'draw_arrow') as arrow, mock.patch.object(street_guide.rl, 'draw_rectangle_rounded'):
+      for usual, lanes, color in (([], ['left', ''], street_guide.COLORS.WHITE), (['through', UNKNOWN], [UNKNOWN] * 2, street_guide.USUAL)):
+        arrow.reset_mock()
+        StreetGuideRenderer._render_lanes(0, 0, 400, lanes, usual, set(), -1)
+        self.assertEqual([call.args[2:] for call in arrow.call_args_list], [(lane, color) for lane in usual or lanes])
 
   def test_shown_only_with_a_guide(self):
     alive, valid = {'streetGuideSP': True, 'highwayGuideSP': True}, {'streetGuideSP': True, 'highwayGuideSP': False}

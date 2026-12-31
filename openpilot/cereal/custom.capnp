@@ -557,6 +557,7 @@ struct StreetGuideSP @0x9ccdc8676701b412 {
   here @7 :Bool;  # just the street the car is on and its lanes, with the distance to nextTurn
   current @8 :Text;  # the street the car is on, empty when it has no name
   nameOnly @9 :Bool;  # the position isn't clear, so just current
+  usualLanes @10 :List(Text);  # what lanes without arrows on the map most likely are for, "?" when it can't be told. Empty when the map has arrows
 }
 
 struct CustomReserved13 @0xcd96dafb67a082d0 {

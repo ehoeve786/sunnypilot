@@ -16,7 +16,7 @@ import numpy as np
 from openpilot.sunnypilot.navd.build_highway_map import LICENSE, is_oneway, lane_tags, simplify
 from openpilot.sunnypilot.navd.highway_map import METERS_PER_DEGREE, node_uses
 from openpilot.sunnypilot.navd.lane_arrows import BUS
-from openpilot.sunnypilot.navd.street_map import LIGHT, PRECISION, ROADS, STOP
+from openpilot.sunnypilot.navd.street_map import LEFT_BUS, LIGHT, PRECISION, RIGHT_BUS, ROADS, STOP
 
 PART_SIZE = 110 * 1024  # bytes, the repository takes no larger files
 TILE = 0.01  # deg, roads are sorted by tile because neighbors compress well together
@@ -53,6 +53,15 @@ def lanes_for(tags: dict, direction: str) -> tuple[int, str]:
   elif not lanes and tags.get('lanes') == '1':
     lanes = 1
   return min(lanes, 9), turns
+
+
+def bus_lanes(tags: dict, direction: str) -> int:
+  """Which outer lanes are for buses, at least for some hours."""
+  flags = 0
+  for key in (f':{direction}', f':{direction}:conditional', '', ':conditional'):
+    lanes = tags.get(f'bus:lanes{key}', '').split('@')[0].strip('() ').split('|')
+    flags |= LEFT_BUS * (lanes[0] == 'designated') | RIGHT_BUS * (lanes[-1] == 'designated' or f'lanes:bus{key}' in tags)
+  return flags
 
 
 def restrictions(elements: list[dict], starts: dict, ends: dict) -> set[tuple[int, int]]:
@@ -112,7 +121,7 @@ def pack(elements: list[dict]) -> dict:
       lanes, turns = (0, '') if backward and oneway else lanes_for(tags, direction)
       columns[f'lanes_{direction}'].append(lanes)
       columns[f'turns_{direction}'].append(tables['turns'].setdefault(turns, len(tables['turns'])))
-      flags = 0
+      flags = bus_lanes(tags, direction)
       junction = line[0] if backward else line[-1]
       for point in line[1:] if not backward else line[:-1]:
         sign = signs.get(point, {})

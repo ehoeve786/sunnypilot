@@ -10,7 +10,7 @@ from openpilot.common.constants import CV
 from openpilot.selfdrive.ui.onroad.hud_renderer import COLORS
 from openpilot.selfdrive.ui.sunnypilot.onroad.highway_guide import LANE, LANE_GAP, LANE_HEIGHT, PADDING, PROMPT, TARGET
 from openpilot.selfdrive.ui.ui_state import ui_state
-from openpilot.sunnypilot.navd.lane_arrows import BUS, LEFT, RIGHT, STRAIGHT, goes
+from openpilot.sunnypilot.navd.lane_arrows import BUS, LEFT, RIGHT, STRAIGHT, UNKNOWN, goes
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.lib.text_measure import measure_text_cached
@@ -23,6 +23,7 @@ MAX_HEIGHT = TOP + 2 * TITLE_HEIGHT + LANE_HEIGHT + TEXT_HEIGHT + 4 * ROW_GAP
 DISTANCE_WIDTH = 140  # for most of them, so the street name doesn't change on the way
 OWN_LANE_BORDER = 6
 DIMMED = rl.Color(150, 150, 150, 255)
+USUAL = rl.Color(170, 170, 170, 255)  # arrows that aren't on the map
 
 SHORT_WORDS = {'Street': 'St', 'Avenue': 'Ave', 'Road': 'Rd', 'Drive': 'Dr', 'Boulevard': 'Blvd', 'Highway': 'Hwy', 'Parkway': 'Pkwy', 'Crescent': 'Cres',
                'Connector': 'Conn', 'Place': 'Pl'}
@@ -74,6 +75,8 @@ def light_text(guide) -> str:
   """What to know about the lanes when going straight on."""
   if guide.nextTurn != STRAIGHT:
     return tr("Left turn after this") if guide.nextTurn == LEFT else tr("Right turn after this")
+  if UNKNOWN in guide.lanes:
+    return ""
   count = len(guide.lanes)
   off = {i for i, lane in enumerate(guide.lanes) if lane != BUS and not goes(lane, STRAIGHT)}
   left = {i for i in off if set(range(i)) <= off}
@@ -156,7 +159,7 @@ class StreetGuideRenderer(Widget):
       self._render_name(rl.Rectangle(x, y, width, TITLE_HEIGHT), shorten(guide.current), COLORS.WHITE)
       y += TITLE_HEIGHT + ROW_GAP
     if lanes:
-      self._render_lanes(x, y, width, lanes, set(guide.targetLanes), guide.lane)
+      self._render_lanes(x, y, width, lanes, list(guide.usualLanes), set(guide.targetLanes), guide.lane)
       y += LANE_HEIGHT + ROW_GAP
     if ahead:
       self._render_ahead(rl.Rectangle(x, y, width, TITLE_HEIGHT), guide, color)
@@ -188,12 +191,13 @@ class StreetGuideRenderer(Widget):
     self._render_name(name_rect, names, color)
 
   @staticmethod
-  def _render_lanes(x: float, y: float, width: float, lanes: list[str], targets: set[int], own: int):
+  def _render_lanes(x: float, y: float, width: float, lanes: list[str], usual: list[str], targets: set[int], own: int):
     lane_width = (width - LANE_GAP * (len(lanes) - 1)) / len(lanes)
-    for i, lane in enumerate(lanes):
+    for i, lane in enumerate(usual or lanes):
       lane_rect = rl.Rectangle(x + i * (lane_width + LANE_GAP), y, lane_width, LANE_HEIGHT)
       rl.draw_rectangle_rounded(lane_rect, 0.25, 8, TARGET if i in targets else LANE)
-      draw_arrow(lane_rect.x + lane_width / 2, y + LANE_HEIGHT / 2 - 2, lane, COLORS.WHITE if i in targets or not targets else DIMMED)
+      color = USUAL if usual else COLORS.WHITE if i in targets or not targets else DIMMED
+      draw_arrow(lane_rect.x + lane_width / 2, y + LANE_HEIGHT / 2 - 2, lane, color)
       if i == own:
         inset = OWN_LANE_BORDER / 2
         border = rl.Rectangle(lane_rect.x + inset, y + inset, lane_width - OWN_LANE_BORDER, LANE_HEIGHT - OWN_LANE_BORDER)
