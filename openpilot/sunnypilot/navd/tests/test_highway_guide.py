@@ -225,7 +225,7 @@ class TestHighwayGuide(OpenpilotTestCase):
       self.assertTrue(highlighted)
       for g in highlighted:
         assert g.lane is not None and g.highlight is not None
-        self.assertIn(g.lane + g.highlight, g.target)
+        self.assertTrue(g.lane + g.highlight in g.target)
         if g.prompt:
           self.assertEqual(g.highlight, g.changes)
 
