@@ -27,14 +27,15 @@ class StreetGuided:
     """What to show and the lane the car is in."""
     guidance = self.guide.guidance(speed)
     street_map, last, last_junction = self.guide.map, self._street, self._junction
-    self._street = self.guide.match.edge if self.guide.match is not None else None
+    self._street = street = self.guide.match.edge if self.guide.match is not None else None
     self._junction = guidance.approach if guidance is not None and not guidance.here else None
-    if guidance is None or len(guidance.lanes) < 2 or self._street is None or (last is not None and street_map.turns_off(last, self._street)):
+    if guidance is None or len(guidance.lanes) < 2 or street is None:
       self.finder.reset()
-    if guidance is None or len(guidance.lanes) < 2 or self._street is None:
       return guidance, None
-    crossed = last_junction is not None and last_junction != self._junction
-    lanes = Lanes(tuple(guidance.lanes), street_map.lanes[self._street], street_map.is_oneway(self._street))
+    if last is not None and (street_map.turns_off(last, street) or street_map.is_slip_lane(street)):
+      self.finder.reset()
+    crossed = last_junction is not None and last_junction != self._junction and not self.guide.is_ahead(last_junction)
+    lanes = Lanes(tuple(guidance.lanes), street_map.lanes[street], street_map.is_oneway(street))
     self.finder.update(lanes, view, offer, speed, dt, crossed)
     return guidance, self.finder.lane
 

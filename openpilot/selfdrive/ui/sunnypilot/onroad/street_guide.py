@@ -134,7 +134,10 @@ class StreetGuideRenderer(Widget):
     lanes = list(guide.lanes) if len(guide.lanes) > 1 else []
     turning = guide.turn != STRAIGHT
     color = COLORS.WHITE if turning else COLORS.GREY
-    text = here_text(guide, ui_state.is_metric) if guide.here else turn_text(guide) if turning else light_text(guide)
+    if guide.here:
+      text = here_text(guide, ui_state.is_metric)
+    else:
+      text = turn_text(guide) if turning else light_text(guide)
 
     height = panel.height - (0 if lanes else LANE_HEIGHT + 16) - (0 if text else TEXT_HEIGHT + 16)
     panel = rl.Rectangle(panel.x, panel.y, panel.width, height)

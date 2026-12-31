@@ -1,4 +1,4 @@
-"""Finds the next turn on the streets and the lanes for it, or what the lanes do at the next light."""
+"""Finds the next turn on the streets and the lanes for it, what the lanes do at the next light, or else the lanes of the street the car is on."""
 import heapq
 import math
 from array import array
@@ -39,9 +39,9 @@ class Turn:
 
 @dataclass
 class StreetGuidance:
-  street: str  # the one to turn onto, or the one crossed
+  street: str  # the one to turn onto, the one crossed, or the one the car is on
   distance: float  # m to the junction
-  approach: int  # the street before it
+  approach: int  # the street before it, or the one the car is on
   turn: int = STRAIGHT
   lanes: list[str] = field(default_factory=list)  # OpenStreetMap turn:lanes from the left, empty when their number isn't known
   target: set[int] = field(default_factory=set)  # lanes from the left, starting at 0, that go where the route does
@@ -64,10 +64,9 @@ class StreetGuide:
     self._lost = 0.0
     self._times: array | None = None  # to the destination, per street
     self._times_final = False  # they don't depend on where the car is
-    self.last_light: int | None = None  # street that led to it
 
   def set_destination(self, destination: tuple[float, float] | None):
-    """(latitude, longitude), or None to only show the lanes at lights."""
+    """(latitude, longitude), or None to go without turns."""
     if destination != self._destination:
       self._destination = destination
       self._goals = self.map.goals(*destination) if destination is not None else {}
@@ -112,8 +111,6 @@ class StreetGuide:
     jumped = self.match is not None and best.edge not in reachable
     connected = set(self._around(best.edge))
     rivals = any(match.cost < best.cost + RIVAL_COST and match.edge not in connected for match in found[1:])
-    if self.match is not None and best.edge != self.match.edge and self.map.signs[self.match.edge] & LIGHT:
-      self.last_light = self.match.edge
     self.match = best
     unclear = rivals or best.offset > MAX_OFFSET
     self._unclear = self._unclear + dt if unclear else 0.0
@@ -213,10 +210,15 @@ class StreetGuide:
 
   def _lanes(self, path: list[int], i: int) -> list[str]:
     """The lanes at the end of a street on the path."""
-    lanes = self.map.turns(path[i])
-    if not lanes and i > 0 and self.map.length[path[i]] < SHORT_APPROACH:
-      lanes = self.map.turns(path[i - 1])
-    return lanes
+    street = path[i]
+    lanes = self.map.turns(street)
+    if lanes or self.map.length[street] >= SHORT_APPROACH:
+      return lanes
+    before = path[i - 1:i] or [e for e in self.map.into[self.map.start[street]] if self.map.name[e] == self.map.name[street]]
+    return self.map.turns(before[0]) if len(before) == 1 else []
+
+  def is_ahead(self, street: int) -> bool:
+    return self.match is not None and street in self._path_ahead(self.match.edge)[0]
 
   def _path_ahead(self, street: int) -> tuple[list[int], list[Turn]]:
     """The streets ahead and the turns on them, along the route or else straight on."""

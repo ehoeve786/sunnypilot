@@ -208,6 +208,7 @@ class StreetMap:
     return [(e, angle) for e, angle in ways if abs(angle) < U_TURN]
 
   def turns_off(self, edge: int, onto: int) -> bool:
+    """Whether going from one street to the other is a turn."""
     return edge != onto and abs(angle_diff(self.heading_in[onto], self.heading_out[edge])) > TURN
 
   def straight_on(self, edge: int) -> int | None:
