@@ -97,7 +97,7 @@ class TestHighwayMap(OpenpilotTestCase):
         alone.add(self.map.ramps_near(Match(edge, 500.0, 0.0)))
     self.assertEqual(exits, {(False, True), (True, True)})
     self.assertEqual(merges, {True})
-    self.assertIn((False, False), alone)
+    self.assertTrue((False, False) in alone)
 
 
 class TestLaneEstimator(OpenpilotTestCase):
