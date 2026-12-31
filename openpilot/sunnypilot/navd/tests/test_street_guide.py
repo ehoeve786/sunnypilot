@@ -297,7 +297,7 @@ class TestLaneFinder(OpenpilotTestCase):
 
   def test_unsure_without_evidence(self):
     self.assertIsNone(self.find(ONEWAY, None).lane)
-    self.assertIsNone(self.find(ONEWAY, look(0, 2), RIGHT_ONLY, seconds=DT).lane)
+    self.assertIsNone(self.find(ONEWAY, look(1, 1), BOTH, seconds=DT).lane)
     self.assertIsNone(LaneFinder().lane)
 
   def test_holds_at_a_red_light(self):

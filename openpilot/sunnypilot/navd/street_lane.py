@@ -14,7 +14,7 @@ EDGE_STD = 0.5  # m, on top of the model's own
 
 EVIDENCE_DISTANCE = 15.0  # m driven that count as one independent look
 FORGET_DISTANCE = 100.0  # m
-CERTAIN, HOLD = 0.95, 0.9  # probability from which the lane shows, and below which it goes away
+CERTAIN, HOLD = 0.85, 0.8  # probability from which the lane shows, and below which it goes away
 
 # when the car crosses a line, the lane center slides to one side and then swings over to the other
 SWING, SWING_START = 1.4, 0.8  # m
