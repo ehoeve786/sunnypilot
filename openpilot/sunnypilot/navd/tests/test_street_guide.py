@@ -177,7 +177,19 @@ class TestStreetGuide(OpenpilotTestCase):
     last = self.drive((0, 0.2), (0, 0.8))[-1]
     assert last is not None
     self.assertEqual((last.street, last.turn, last.lanes, last.target), ('1 Street', STRAIGHT, ['left', 'through;right'], set()))
-    self.assertIsNone(self.drive((2, 0.2), (2, 0.8))[-1])  # the map has nothing to say about its lanes
+
+  def test_street_without_arrows(self):
+    last = self.drive((2, 0.2), (2, 0.8))[-1]
+    assert last is not None
+    self.assertEqual((last.here, last.street, last.lanes, last.target, last.next_turn), (True, 'Third Avenue', [UNKNOWN] * 2, set(), STRAIGHT))
+
+  def test_stays_up_between_lights(self):
+    guidances = self.drive((0, 0.05), (0, 3.9))
+    self.assertTrue(all(guidances[20:]))
+    self.assertIn(True, [guidance.here for guidance in guidances[20:] if guidance is not None])
+
+  def test_blank_on_a_street_without_a_name(self):
+    self.assertIsNone(self.drive((0, 0.2), (0, 0.8), city=City([way(1, '', [(0, 0), (0, 1)])]))[-1])
 
   def test_light_on_the_way(self):
     last = self.drive((0, 0.2), (0, 0.8), (0.8, 3))[-1]
@@ -205,7 +217,10 @@ class TestStreetGuide(OpenpilotTestCase):
     city = City([way(1, 'Main Street', [(0, 0), (0, 1)], oneway='yes', lanes='1'),
                  way(2, 'Cross Street', [(0, 1), (0.5, 1)], oneway='yes', **{'turn:lanes': 'through|right'}),
                  way(3, 'Side Street', [(0.5, 1), (0.5, 0)]), way(4, 'Cross Street', [(0.5, 1), (1.5, 1)]), sign(9, 'traffic_signals', 0, 1)])
-    self.assertIsNone(self.drive((0, 0.2), (0, 0.9), (0.5, 0.2), city)[-1])  # the lanes after the corner can wait
+    last = self.drive((0, 0.2), (0, 0.9), (0.5, 0.2), city)[-1]
+    assert last is not None
+    self.assertEqual((last.here, last.street, last.lanes, last.next_turn), (True, 'Main Street', [UNKNOWN], RIGHT))  # the lanes after the corner can wait
+    self.assertAlmostEqual(last.distance, 0.1 * BLOCK, delta=5)
     last = self.drive((0.1, 1), (0.4, 1), (0.5, 0.2), city)[-1]
     assert last is not None
     self.assertEqual((last.street, last.turn, last.target), ('Side Street', RIGHT, {1}))
@@ -306,6 +321,30 @@ class TestLaneFinder(OpenpilotTestCase):
     left, right = Lanes(('', '', 'right'), 2, True).beside
     self.assertEqual((left.tolist(), right.tolist()), ([0, 1, 2], [1, 0, 0]))
 
+  def test_carries_over(self):
+    two = Lanes((UNKNOWN,) * 2, 2, True)
+    for lane, before, after, crossed, expected_lane in (
+      (0, two, Lanes(('', '', 'right'), 2, True), False, 0),
+      (1, Lanes((UNKNOWN,) * 3, 3, True), Lanes(('left', '', ''), 3, True), True, 1),
+      (2, Lanes(('left', '', ''), 3, True), two, True, 1),  # the left lane ended at the junction
+    ):
+      with self.subTest(before=before, after=after):
+        count = len(before.at_junction)
+        finder = self.find(before, look(lane, count - 1 - lane), (RIGHT_ONLY, BOTH, LEFT_ONLY)[(lane > 0) + (lane == count - 1)])
+        self.assertEqual(finder.lane, lane)
+        finder.update(after, None, NO_OFFER, 0.0, DT, crossed)
+        self.assertEqual((finder.lane, int(finder._belief.argmax())), (expected_lane,) * 2)
+
+  def test_starts_over_when_the_lanes_do_not_match(self):
+    finder = self.find(Lanes((UNKNOWN,) * 3, 3, True), look(1, 1), BOTH)
+    finder.update(Lanes((UNKNOWN,) * 2, 2, True), None, NO_OFFER, SPEED, DT, crossed=True)
+    self.assertIsNone(finder.lane)
+
+  def test_origin(self):
+    for lanes, origin in ((Lanes(('left', '', ''), 2, True), [0, 0, 1]), (Lanes(('', '', 'right'), 2, True), [0, 1, 1]), (Lanes(('', ''), 2, True), [0, 1])):
+      with self.subTest(lanes):
+        self.assertEqual(lanes.origin.tolist(), origin)
+
   def test_starts_over(self):
     finder = self.find(ONEWAY, look(0, 2), RIGHT_ONLY)
     finder.reset()
@@ -338,7 +377,7 @@ class TestStreetGuided(OpenpilotTestCase):
     self.assertTrue(any(lane == 1 for north, lane, _ in lanes if north < 0.95))
     self.assertFalse(any(lane == 0 for _, lane, _ in lanes))
     self.assertTrue(all(lane is None for _, lane, guidance in lanes if guidance is None))
-    self.assertTrue(any(lane is None for north, lane, _ in lanes if 0.95 < north < 1.1))  # a new block
+    self.assertEqual(lanes[-1][1], 1)  # in the next block too
 
   def test_lane_change_offer(self):
     for state, offer in ((0, NO_OFFER), (1, NO_OFFER), (6, LEFT_ONLY), (7, RIGHT_ONLY), (8, BOTH), (31, NO_OFFER)):
@@ -353,5 +392,6 @@ class TestStreetGuided(OpenpilotTestCase):
     out = msg.streetGuideSP
     self.assertEqual((out.street, out.distance, out.turn, out.nextTurn, out.lane), ('Main Street', 80.0, LEFT, RIGHT, 2))
     self.assertEqual((list(out.lanes), list(out.targetLanes)), (guidance.lanes, [0, 1]))
+    self.assertFalse(out.here)
     self.assertEqual(make_message(guidance, None).streetGuideSP.lane, -1)
     self.assertFalse(make_message(None, None).valid)

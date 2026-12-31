@@ -5,6 +5,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from openpilot.sunnypilot.navd.lane_arrows import STRAIGHT, UNKNOWN, goes
+
 LANE_WIDTH = 3.1  # m
 NEAR_POINT = 4  # of the model's lines, about 3 m ahead
 MAX_MISS = 4.0  # m between a road edge and where a lane should have it
@@ -12,8 +14,7 @@ EDGE_STD = 0.5  # m, on top of the model's own
 
 EVIDENCE_DISTANCE = 15.0  # m driven that count as one independent look
 FORGET_DISTANCE = 100.0  # m
-FORGET_NEW_LANES = 0.7  # where the lane count changes
-CERTAIN, HOLD = 0.95, 0.93  # probability from which the lane shows, and below which it goes away
+CERTAIN, HOLD = 0.95, 0.9  # probability from which the lane shows, and below which it goes away
 
 # when the car crosses a line, the lane center slides to one side and then swings over to the other
 SWING, SWING_START = 1.4, 0.8  # m
@@ -61,14 +62,24 @@ class Lanes:
   oneway: bool
 
   @property
-  def beside(self) -> tuple[np.ndarray, np.ndarray]:
-    """How many lanes are left and right of each one here. The extra ones at the junction open on the left, unless only the right one turns."""
-    count = len(self.at_junction)
-    extra = max(count - self.here, 0) if self.here else 0
+  def _extra(self) -> tuple[int, int]:
+    """Lanes that open on the left and right before the junction. It's the left, unless only the right one turns."""
+    extra = max(len(self.at_junction) - self.here, 0) if self.here else 0
     opens_right = self.at_junction[-1] == 'right' and not self.at_junction[0].startswith('left')
-    lane = np.arange(count)
-    left, right = lane - (0 if opens_right else extra), count - 1 - lane - (extra if opens_right else 0)
-    return left.clip(0), right.clip(0)
+    return (0, extra) if opens_right else (extra, 0)
+
+  @property
+  def beside(self) -> tuple[np.ndarray, np.ndarray]:
+    """How many lanes are left and right of each one here."""
+    lane = np.arange(len(self.at_junction))
+    opens_left, opens_right = self._extra
+    return (lane - opens_left).clip(0), (lane[::-1] - opens_right).clip(0)
+
+  @property
+  def origin(self) -> np.ndarray:
+    """The lane here that leads to each one at the junction."""
+    left, right = self.beside
+    return np.where(right > 0, left, self.here - 1) if self._extra[1] else left
 
 
 def expected(lanes: Lanes) -> np.ndarray:
@@ -118,15 +129,27 @@ class LaneFinder:
     self._centers.clear()
     self.lane = None
 
-  def update(self, lanes: Lanes, view: View | None, offer: tuple[int, int], speed: float, dt: float):
-    """One look on the way to a junction. Reset in between two of them."""
+  def _carry_over(self, lanes: Lanes, crossed: bool) -> np.ndarray | None:
+    """What's known about the lane once the lanes ahead are others, or None when they can't be matched."""
+    if self._lanes is None:
+      return None
+    belief = self._belief
+    if crossed:
+      belief = belief[[lane == UNKNOWN or goes(lane, STRAIGHT) for lane in self._lanes.at_junction]]
+    if len(belief) != lanes.here or belief.sum() < 0.5:
+      return None
+    start, origin = probabilities(expected(lanes)), lanes.origin
+    carried = belief[origin] * start / np.bincount(origin, start)[origin]  # shared where one lane becomes two
+    return carried / carried.sum()
+
+  def update(self, lanes: Lanes, view: View | None, offer: tuple[int, int], speed: float, dt: float, crossed: bool = False):
+    """One look at the road. Crossed is for the first one after going straight on at a junction."""
     self._time += dt
     start = probabilities(expected(lanes))
-    if self._lanes is None or len(self._lanes.at_junction) != len(lanes.at_junction):
-      self._belief = start
-      self.lane = None
-    elif self._lanes != lanes:
-      self._belief = (1 - FORGET_NEW_LANES) * self._belief + FORGET_NEW_LANES * start
+    if self._lanes is None or crossed or len(self._lanes.at_junction) != len(lanes.at_junction):
+      carried = self._carry_over(lanes, crossed)
+      self._belief = start if carried is None else carried
+      self.lane = int(carried.argmax()) if carried is not None and self.lane is not None else None
     self._lanes = lanes
 
     distance = speed * dt

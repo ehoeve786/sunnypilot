@@ -20,19 +20,22 @@ class StreetGuided:
   def __init__(self, guide: StreetGuide | None = None):
     self.guide = guide or StreetGuide()
     self.finder = LaneFinder()
-    self._approach: tuple[int, int | None] | None = None
+    self._junction: int | None = None  # the street before the light or turn that's shown
+    self._street: int | None = None
 
   def update(self, view: View | None, offer: tuple[int, int], speed: float, dt: float) -> tuple[StreetGuidance | None, int | None]:
     """What to show and the lane the car is in."""
     guidance = self.guide.guidance(speed)
-    approach = (guidance.approach, self.guide.last_light) if guidance is not None and len(guidance.lanes) > 1 else None
-    if approach != self._approach:
-      self._approach = approach
+    street_map, last, last_junction = self.guide.map, self._street, self._junction
+    self._street = self.guide.match.edge if self.guide.match is not None else None
+    self._junction = guidance.approach if guidance is not None and not guidance.here else None
+    if guidance is None or len(guidance.lanes) < 2 or self._street is None or (last is not None and street_map.turns_off(last, self._street)):
       self.finder.reset()
-    if guidance is None or approach is None or self.guide.match is None:
+    if guidance is None or len(guidance.lanes) < 2 or self._street is None:
       return guidance, None
-    street_map, street = self.guide.map, self.guide.match.edge
-    self.finder.update(Lanes(tuple(guidance.lanes), street_map.lanes[street], street_map.is_oneway(street)), view, offer, speed, dt)
+    crossed = last_junction is not None and last_junction != self._junction
+    lanes = Lanes(tuple(guidance.lanes), street_map.lanes[self._street], street_map.is_oneway(self._street))
+    self.finder.update(lanes, view, offer, speed, dt, crossed)
     return guidance, self.finder.lane
 
 
@@ -47,6 +50,7 @@ def make_message(guidance: StreetGuidance | None, lane: int | None):
     out.lanes = guidance.lanes
     out.targetLanes = sorted(guidance.target)
     out.lane = -1 if lane is None else lane
+    out.here = guidance.here
   return msg
 
 

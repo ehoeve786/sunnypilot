@@ -82,6 +82,15 @@ def light_text(guide) -> str:
   return (tr("{} left lanes turn off") if left else tr("{} right lanes turn off")).format(len(off))
 
 
+def here_text(guide, is_metric: bool) -> str:
+  """What to know about the street the car is on, empty when its lanes say it all."""
+  if guide.nextTurn != STRAIGHT:
+    return (tr("Left turn in {}") if guide.nextTurn == LEFT else tr("Right turn in {}")).format(format_distance(guide.distance, is_metric))
+  if not guide.lanes:
+    return tr("Lanes not on the map")
+  return tr("One lane") if len(guide.lanes) == 1 else ""
+
+
 def draw_arrow(x: float, y: float, lane: str, color: rl.Color):
   """The arrows for one lane around a point."""
   ways = [way for way in (LEFT, STRAIGHT, RIGHT) if goes(lane, way)]
@@ -104,7 +113,7 @@ def draw_arrow(x: float, y: float, lane: str, color: rl.Color):
 
 
 class StreetGuideRenderer(Widget):
-  """Fills the panel it's given, or less of it when the lanes aren't known."""
+  """Fills the panel it's given, or less of it when there's less to show."""
 
   def __init__(self):
     super().__init__()
@@ -122,22 +131,24 @@ class StreetGuideRenderer(Widget):
     if not self._is_shown():
       return
     guide = ui_state.sm["streetGuideSP"]
-    lanes = list(guide.lanes)
+    lanes = list(guide.lanes) if len(guide.lanes) > 1 else []
     turning = guide.turn != STRAIGHT
     color = COLORS.WHITE if turning else COLORS.GREY
+    text = here_text(guide, ui_state.is_metric) if guide.here else turn_text(guide) if turning else light_text(guide)
 
-    if not lanes:
-      panel = rl.Rectangle(panel.x, panel.y, panel.width, panel.height - LANE_HEIGHT - 16)
+    height = panel.height - (0 if lanes else LANE_HEIGHT + 16) - (0 if text else TEXT_HEIGHT + 16)
+    panel = rl.Rectangle(panel.x, panel.y, panel.width, height)
     rl.draw_rectangle_rounded(panel, 0.2, 10, COLORS.BLACK_TRANSLUCENT)
     x, y, width = panel.x + PADDING, panel.y + 18, panel.width - 2 * PADDING
 
-    distance = format_distance(guide.distance, ui_state.is_metric)
-    distance_width = measure_text_cached(self._font_bold, distance, TITLE_HEIGHT).x
-    rl.draw_text_ex(self._font_bold, distance, rl.Vector2(x + width - distance_width, y), TITLE_HEIGHT, 0, color)
+    if not guide.here:
+      distance = format_distance(guide.distance, ui_state.is_metric)
+      distance_width = measure_text_cached(self._font_bold, distance, TITLE_HEIGHT).x
+      rl.draw_text_ex(self._font_bold, distance, rl.Vector2(x + width - distance_width, y), TITLE_HEIGHT, 0, color)
     icon_width = 56 if turning else 0
     if turning:
       draw_arrow(x + 20, y + 20, 'left' if guide.turn == LEFT else 'right', color)
-    street_width = width - icon_width - DISTANCE_WIDTH
+    street_width = width - icon_width - (0 if guide.here else DISTANCE_WIDTH)
     street = guide.street
     if measure_text_cached(self._font_bold, street, TITLE_HEIGHT).x > street_width:
       street = shorten(street)
@@ -148,9 +159,9 @@ class StreetGuideRenderer(Widget):
       self._render_lanes(x, y, width, lanes, set(guide.targetLanes), guide.lane)
       y += LANE_HEIGHT + 16
 
-    text = turn_text(guide) if turning else light_text(guide)
-    moving_over = turning and guide.lane >= 0 and guide.lane not in guide.targetLanes
-    gui_label(rl.Rectangle(x, y, width, TEXT_HEIGHT), text, TEXT_HEIGHT, PROMPT if moving_over else color, FontWeight.BOLD)
+    if text:
+      moving_over = turning and guide.lane >= 0 and guide.lane not in guide.targetLanes
+      gui_label(rl.Rectangle(x, y, width, TEXT_HEIGHT), text, TEXT_HEIGHT, PROMPT if moving_over else color, FontWeight.BOLD)
 
   @staticmethod
   def _render_lanes(x: float, y: float, width: float, lanes: list[str], targets: set[int], own: int):

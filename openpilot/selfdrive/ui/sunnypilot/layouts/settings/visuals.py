@@ -66,9 +66,8 @@ class VisualsLayout(Widget):
       ),
       "CityLaneGuide": (
         lambda: tr("City Lane Guide (Beta)"),
-        tr("Shows which lanes to be in for your next turn on city streets around Vancouver, and what each lane is for at traffic lights. " +
-           "A white frame marks your own lane when it is certain. With no destination set, only the lanes at lights. " +
-           "Stays blank when your position or the turn isn't certain." +
+        tr("Shows the lanes of the street you're on around Vancouver, what each is for at traffic lights, and with a destination set " +
+           "which ones to be in for your next turn. A white frame marks your own lane when it is certain. Stays blank when your position isn't certain." +
            "<br>It never steers or changes lanes. Map data from OpenStreetMap contributors."),
         None,
       ),
