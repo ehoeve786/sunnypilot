@@ -22,6 +22,7 @@ SECONDARY = ROADS.index('secondary')
 SLIP_LANES, MAX_SLIP_LANE = ('primary_link', 'secondary_link', 'tertiary_link'), 150.0  # m
 SPEED = (90, 55, 38, 36, 32, 23, 18, 8, 50, 40, 30, 30, 25)  # km/h per road, with the usual traffic
 LIGHT, STOP = 1, 2  # what stands at the end of a road
+LEFT_BUS, RIGHT_BUS = 4, 8  # the outer lane is for buses, at least for some hours
 
 CELL = 60.0  # m, lookup grid
 MATCH_DISTANCE = 25.0  # m
@@ -160,6 +161,10 @@ class StreetMap:
   def turns(self, edge: int) -> list[str]:
     """What each lane is for, from the left. Empty when the map doesn't say."""
     return self._turn_table[self._turns[edge]]
+
+  def bus_lanes(self, edge: int) -> set[int]:
+    """The outer lanes that are for buses, also when just for some hours."""
+    return {lane for flag, lane in ((LEFT_BUS, 0), (RIGHT_BUS, self.lanes[edge] - 1)) if self.signs[edge] & flag}
 
   def is_oneway(self, edge: int) -> bool:
     return not self.usable[edge ^ 1]

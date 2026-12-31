@@ -97,6 +97,14 @@ class TestStreetMap(OpenpilotTestCase):
     self.assertEqual(self.map.signs[self.map.on(1, 1.5, 0)], 0)  # it's for the other direction
     self.assertEqual(self.map.signs[self.map.on(1.5, 2, 270)], STOP)
 
+  def test_bus_lanes(self):
+    for tags, lanes in (({}, set()), ({'bus:lanes': 'yes|yes|designated'}, {2}), ({'bus:lanes:forward': 'designated||'}, {0}), ({'lanes:bus': '2'}, {2}),
+                        ({'bus:lanes:forward:conditional': '(yes|yes|designated) @ (Mo-Fr 07:00-09:30)'}, {2}), ({'lanes:bus:backward': '1'}, set()),
+                        ({'lanes:bus:conditional': '1 @ (07:00-19:00)'}, {2}), ({'bus:lanes': 'yes|yes|yes'}, set())):
+      with self.subTest(tags):
+        city = City([way(1, 'Main Street', [(0, 0), (0, 1)], lanes='6', **tags)])
+        self.assertEqual(city.bus_lanes(city.on(0, 0.5, 0)), lanes)
+
   def test_light_at_the_stop_line(self):
     # it stands 20 m before the first corner, on a street that has none at the other end
     city = City([way(1, 'Main Street', [(0, 0), (0, 0.9), (0, 1)]), way(2, 'Cross Street', [(-1, 1), (0, 1), (1, 1)]), sign(9, 'traffic_signals', 0, 0.9)])
@@ -182,12 +190,95 @@ class TestStreetGuide(OpenpilotTestCase):
   def test_street_without_arrows(self):
     last = self.drive((2, 0.2), (2, 0.8))[-1]
     assert last is not None
-    self.assertEqual((last.here, last.current, last.lanes, last.target, last.next_turn), (True, 'Third Avenue', [UNKNOWN] * 2, set(), STRAIGHT))
+    self.assertEqual((last.here, last.current, last.lanes, last.target), (False, 'Third Avenue', [UNKNOWN] * 2, set()))
+    self.assertEqual((last.street, last.usual), ('1 Street', ['left;through', 'through']))
+
+  def crossroads(self, *streets, **tags) -> StreetMap:
+    """Main Street with a light, and a street across it."""
+    return City([way(1, 'Main Street', [(0, 0), (0, 1), (0, 3)], **tags), *(streets or [way(2, 'Cross Street', [(-1, 1), (0, 1), (1, 1)])]),
+                 sign(9, 'traffic_signals', 0, 1)])
+
+  def usual(self, city: StreetMap, start: float = 0.2, end: float = 0.9) -> list[str]:
+    last = self.drive((0, start), (0, end), city=city)[-1]
+    assert last is not None
+    self.assertEqual(last.lanes, [UNKNOWN] * len(last.usual))
+    return last.usual
+
+  def test_usual_arrows(self):
+    self.assertEqual(self.usual(self.crossroads(lanes='6')), ['left;through', 'through', 'through;right'])
+    self.assertEqual(self.usual(self.crossroads(lanes='6', **{'lanes:bus': '2'})), ['left;through', 'through', UNKNOWN])
+    # which of these just turn can't be told
+    self.assertEqual(self.usual(self.crossroads(lanes='3', oneway='yes')), [UNKNOWN, 'through', UNKNOWN])
+    to_the_right = way(2, 'Cross Street', [(-1, 1), (0, 1), (1, 1)], oneway='yes')
+    self.assertEqual(self.usual(self.crossroads(to_the_right, lanes='4')), ['through', 'through;right'])
+    self.assertEqual(self.usual(self.crossroads(to_the_right, lanes='2', oneway='yes')), ['through', UNKNOWN])
+
+  def test_usual_arrows_past_the_first_carriageway(self):
+    streets = [way(2, 'Boulevard', [(-1, 1), (0, 1), (1, 1)], oneway='yes'), way(3, 'Boulevard', [(1, 1.05), (0, 1.05), (-1, 1.05)], oneway='yes'),
+               way(1, 'Main Street', [(0, 1), (0, 1.05), (0, 2)], lanes='4')]
+    city = City([way(1, 'Main Street', [(0, 0), (0, 1)], lanes='4'), *streets, sign(9, 'traffic_signals', 0, 1)])
+    self.assertEqual(self.usual(city), ['left;through', 'through;right'])
+
+  def test_no_usual_arrows_where_the_street_ends(self):
+    boulevard = [way(2, 'Boulevard', [(-1, 1), (0, 1), (1, 1)], oneway='yes'), way(3, 'Boulevard', [(1, 1.05), (0, 1.05), (-1, 1.05)], oneway='yes')]
+    city = City([way(1, 'Main Street', [(0, 0), (0, 1), (0, 1.05)], lanes='4'), *boulevard, sign(9, 'traffic_signals', 0, 1)])
+    self.assertEqual(self.usual(city), [UNKNOWN] * 2)
+    city = City([way(1, 'Main Street', [(0, 0), (0, 1)], lanes='4'), way(2, 'Cross Street', [(-1, 1), (0, 1), (1, 1)]), sign(9, 'traffic_signals', 0, 1)])
+    self.assertEqual(self.usual(city), [UNKNOWN] * 2)
+
+  def test_far_from_the_turn(self):
+    # lanes that go straight on aren't the ones to be in
+    city = City([way(1, 'Main Street', [(0, 0), (0, 3), (0, 4)], **{'turn:lanes:forward': 'left||'}), way(2, 'Cross Street', [(-1, 3), (0, 3), (1, 3)]),
+                 sign(9, 'traffic_signals', 0, 3)])
+    shown = [guidance for guidance in self.drive((0, 0.2), (0, 2.9), (-0.8, 3), city) if guidance is not None]
+    self.assertEqual((shown[0].turn, shown[0].lanes, shown[0].target), (STRAIGHT, ['left', '', ''], set()))
+    self.assertEqual((shown[-1].turn, shown[-1].target), (LEFT, {0}))
+
+  def test_turn_goes_before_a_light_where_any_lane_will_do(self):
+    city = City([way(1, 'Main Street', [(0, 0), (0, 1), (0, 1.5), (0, 3)], **{'turn:lanes:forward': 'through|through;right'}),
+                 way(2, 'Near Street', [(0, 1), (1, 1)]), way(3, 'Far Street', [(0, 1.5), (1, 1.5)]), sign(9, 'traffic_signals', 0, 1)])
+    last = self.drive((0, 0.2), (0, 0.9), (0.8, 1.5), city)[-1]
+    assert last is not None
+    self.assertEqual((last.street, last.turn, last.target), ('Far Street', RIGHT, {1}))
+
+  def test_usual_arrows_at_a_slip_lane(self):
+    city = City([way(1, 'Main Street', [(0, 0), (0, 1), (0, 2)], lanes='4'), way(2, '', [(0, 1), (0.1, 1.3)], oneway='yes', highway='secondary_link'),
+                 way(3, 'Cross Street', [(0.1, 1.3), (1.5, 1.3)])])
+    last = self.drive((0, 0.2), (0, 0.9), (1.2, 1.3), city)[-1]
+    assert last is not None
+    self.assertEqual((last.turn, last.target, last.usual), (RIGHT, {1}, ['through', 'through;right']))
+
+  def test_next_light_first(self):
+    # the one after it has arrows on the map
+    city = City([way(1, 'Main Street', [(0, 0), (0, 0.5)], lanes='4'), way(2, 'Main Street', [(0, 0.5), (0, 1), (0, 2)], **{'turn:lanes:forward': 'left|'}),
+                 way(3, 'Near Street', [(-1, 0.5), (0, 0.5), (1, 0.5)]), way(4, 'Far Street', [(-1, 1), (0, 1), (1, 1)]),
+                 sign(8, 'traffic_signals', 0, 0.5), sign(9, 'traffic_signals', 0, 1)])
+    shown = self.drive((0, 0.2), (0, 0.9), city=city)
+    streets = [guidance.street for guidance in shown if guidance is not None and guidance.street]
+    self.assertEqual(list(dict.fromkeys(streets)), ['Near Street', 'Far Street'])
+
+  def test_far_from_a_light_that_leaves_lanes_open(self):
+    city = City([way(1, 'Main Street', [(0, 0), (0, 3), (0, 5)], lanes='3', oneway='yes'), way(2, 'Cross Street', [(-1, 3), (0, 3), (1, 3)]),
+                 sign(9, 'traffic_signals', 0, 3)])
+    self.assertEqual(self.usual(city, 0.2, 1.8), ['through'] * 3)
+    self.assertEqual(self.usual(city, 1.2, 2.5), [UNKNOWN, 'through', UNKNOWN])
+
+  def test_between_lights(self):
+    main = way(1, 'Main Street', [(0, 0), (0, 2)], lanes='4')
+    wider = way(2, 'Main Street', [(0, 2), (0, 3), (0, 5)], lanes='6')
+    city = City([main, wider, way(3, 'Cross Street', [(-1, 3), (0, 3), (1, 3)]), sign(9, 'traffic_signals', 0, 3)])
+    self.assertEqual(self.usual(city, 0.2, 1.8), ['through'] * 2)  # the lanes at the light are others
+    self.assertEqual(self.usual(city, 1.2, 2.5), ['left;through', 'through', 'through;right'])
+    self.assertEqual(self.usual(City([main]), 0.2, 1.5), [UNKNOWN] * 2)
+
+  def test_arrows_on_the_map_without_a_light(self):
+    last = self.drive((0, 0.2), (0, 0.8), city=City([way(1, 'Main Street', [(0, 0), (0, 1)], **{'turn:lanes:forward': 'left|'})]))[-1]
+    assert last is not None
+    self.assertEqual((last.here, last.lanes, last.usual), (True, ['left', ''], []))
 
   def test_stays_up_between_lights(self):
     guidances = self.drive((0, 0.05), (0, 3.9))
     self.assertTrue(all(guidances[20:]))
-    self.assertTrue(any(guidance is not None and guidance.here for guidance in guidances[20:]))
 
   def test_arrows_up_to_the_light(self):
     city = City([way(1, 'Main Street', [(0, 0), (0, 0.9)], oneway='yes', **{'turn:lanes': 'left|through'}),
@@ -476,12 +567,13 @@ class TestStreetGuided(OpenpilotTestCase):
       self.assertEqual(decode_offer((state << 46 | other_bits).to_bytes(8, 'little')), offer)
 
   def test_message(self):
-    guidance = StreetGuidance('Main Street', 80.0, 0, LEFT, ['left', 'left;through', ''], {0, 1}, RIGHT)
+    guidance = StreetGuidance('Main Street', 80.0, 0, LEFT, ['left', 'left;through', ''], {0, 1}, RIGHT, usual=['through'])
     msg = make_message(guidance, 2)
     self.assertTrue(msg.valid)
     out = msg.streetGuideSP
     self.assertEqual((out.street, out.distance, out.turn, out.nextTurn, out.lane), ('Main Street', 80.0, LEFT, RIGHT, 2))
     self.assertEqual((list(out.lanes), list(out.targetLanes)), (guidance.lanes, [0, 1]))
+    self.assertEqual(list(out.usualLanes), ['through'])
     self.assertFalse(out.here)
     self.assertEqual(make_message(guidance, None).streetGuideSP.lane, -1)
     self.assertFalse(make_message(None, None).valid)
