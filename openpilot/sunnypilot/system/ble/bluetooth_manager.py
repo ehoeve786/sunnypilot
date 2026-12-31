@@ -260,6 +260,12 @@ class BluetoothManager:
       # no answer says nothing about the adapter: forgetting it here would make the teardown skip the power-off
       return
     objects = reply[0]
+    # tesla_routed's own connection to the car is not a phone's
+    address = self._params.get("TeslaRouteAddress")
+    car = next((path for path in objects if address and path.endswith("/dev_" + address.replace(":", "_"))), None)
+    car_connected = car is not None and bool(_prop(objects[car], DEVICE_IFACE, "Connected"))
+    if car_connected:
+      del objects[car]
     self._set_connected(frozenset(path for path, ifaces in objects.items() if _prop(ifaces, DEVICE_IFACE, "Connected")))
     adapter = next((path for path, ifaces in objects.items() if GATT_MANAGER_IFACE in ifaces and ADVERTISING_MANAGER_IFACE in ifaces), None)
 
@@ -281,7 +287,7 @@ class BluetoothManager:
       # a restarted bluetoothd keeps the adapter powered but has no advertisement;
       # while a phone is connected, single-role controllers may pause advertising without losing the app.
       if (_prop(ifaces, ADAPTER_IFACE, "Powered") and not _prop(ifaces, ADAPTER_IFACE, "Pairable", True) and
-          (self._connected or _prop(ifaces, ADVERTISING_MANAGER_IFACE, "ActiveInstances", 0) >= 1)):
+          (self._connected or car_connected or _prop(ifaces, ADVERTISING_MANAGER_IFACE, "ActiveInstances", 0) >= 1)):
         for path, device in objects.items():
           if DEVICE_IFACE in device and not _prop(device, DEVICE_IFACE, "Connected"):
             self._call(self._remove_device(adapter, path))
@@ -480,7 +486,7 @@ class Daemon:
       self._telemetry_worker.stop()
 
     phones = grant_count()
-    enabled = allowed and (window.active or phones >= 1)
+    enabled = allowed and (window.active or phones >= 1 or params.get("TeslaRouteStatus") is not None)
     bt.set_enabled(enabled)
     if not enabled or bt.ready:
       self._retry_at = None

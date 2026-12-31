@@ -243,6 +243,18 @@ class TestReconcile(OpenpilotTestCase):
     assert manager.ready and bus.devices == {}
     assert bus.calls() == ["GetManagedObjects", "GetManagedObjects", "RemoveDevice"]
 
+  def test_leaves_the_car_connected(self, mocker):
+    manager, bus = make_ready(mocker)
+    assert bus.params is not None
+    bus.params.data["TeslaRouteAddress"] = DEVICE.rsplit("/dev_", 1)[1].replace("_", ":")
+    bus.devices[DEVICE] = {"Connected": True}
+    manager._has_active_session = lambda: False
+    manager._reconcile()
+    assert manager._stale_connected_since is None and manager.connected == frozenset()
+    bus.restart_bluetoothd()
+    manager._reconcile()
+    assert manager.ready and not {"Disconnect", "RemoveDevice"} & set(bus.calls())
+
   def test_disable_powers_off_before_the_param_clears(self, mocker):
     manager, bus = make_ready(mocker)
     manager.set_enabled(False)
@@ -415,6 +427,7 @@ class TestGate(OpenpilotTestCase):
       ({"BluetoothAllowed": True, cp.REQUEST_KEY: {"seq": 1, "action": "open"}}, True),
       ({"BluetoothAllowed": True, cp.WINDOW_KEY: {"state": "starting"}}, True),
       ({"BluetoothAllowed": True, "SunnylinkLocalBleGrants": [{"spki": "x"}]}, True),
+      ({"BluetoothAllowed": True, "TeslaRouteStatus": "searching"}, True),
     ]
     for values, expected in cases:
       assert bluetooth_ready(False, cast(Params, FakeParams(values)), cast(car.CarParams, None)) == expected, values
