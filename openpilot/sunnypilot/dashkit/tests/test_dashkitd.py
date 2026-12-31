@@ -227,7 +227,7 @@ class TestDashKitCleanup(OpenpilotTestCase):
     d = self.root / f'0000000{n}--abcdef0123--0'
     d.mkdir()
     f = d / 'fcamera.hevc'
-    f.touch()
+    f.write_bytes(b'x')
     os.utime(f, (mtime, mtime))
     return f
 
@@ -243,6 +243,27 @@ class TestDashKitCleanup(OpenpilotTestCase):
     assert old.exists()
     self.clean()
     assert not old.exists() and unset_clock.exists() and all(f.exists() for f in recent)
+
+  def test_video_on_its_way_to_github_stays_until_space_runs_short(self):
+    video = [self.segment(n, self.now - 2 * 86400) for n in range(1, 6)]
+    sent = {(str(video[1]), 'user.github.upload'): str(video[1].stat().st_mtime_ns).encode()}
+    self.enterContext(mock.patch.object(xattr_cache, '_getxattr', lambda path, name: sent.get((path, name))))
+    self.enterContext(mock.patch.object(dashkitd.github_uploader.github_login, 'load', lambda: {'token': 'x'}))
+    params = Params()
+    params.put_bool("GithubUploads", True, block=True)
+    params.put("GithubUploadVideo", 2, block=True)
+    self.clean()
+    assert video[0].exists() and not video[1].exists()
+    with mock.patch.object(dashkitd, 'LOW_FREE', 1.0):
+      self.clean()
+    assert not video[0].exists()
+
+  def test_short_of_space_what_github_has_goes_first(self):
+    video = [self.segment(n, self.now - 3600) for n in range(1, 6)]
+    self.enterContext(mock.patch.object(dashkitd.github_uploader, 'waiting', lambda params: [str(video[0])]))
+    with mock.patch.object(dashkitd, 'LOW_FREE', 1.0), mock.patch.object(dashkitd.os, 'remove') as remove:
+      dashkitd.clean_video(True)
+    assert [c.args[0] for c in remove.call_args_list] == [str(video[1]), str(video[0])]
 
   def test_a_bookmark_made_after_a_pass_counts(self):
     video = [self.segment(n, self.now - 3600) for n in range(1, 6)]

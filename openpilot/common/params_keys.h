@@ -176,6 +176,10 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"E2EDistanceControl", {PERSISTENT | BACKUP, BOOL, "1"}},  // Tesla: E2E closes large gaps to a lead
     {"EnableCopyparty", {PERSISTENT | BACKUP, BOOL}},
     {"EnableGithubRunner", {PERSISTENT | BACKUP, BOOL}},
+    {"GithubUploadMetered", {PERSISTENT, BOOL, "1"}},
+    {"GithubUploads", {PERSISTENT, BOOL, "0"}},
+    {"GithubUploadStatus", {CLEAR_ON_MANAGER_START, STRING}},
+    {"GithubUploadVideo", {PERSISTENT, INT, "1"}},  // index into github_uploader's VIDEO
     {"GreenLightAlert", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"HasAcceptedTermsSP", {PERSISTENT, STRING, "0"}},
     {"HideVEgoUI", {PERSISTENT | BACKUP, BOOL, "0"}},

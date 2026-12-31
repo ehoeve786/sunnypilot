@@ -6,7 +6,7 @@
 #    frames card uses (DAS_lanes, DAS_carLog, ...) as "F,<id>,<hex>" lines into the FIFO FRAMES
 #  - DashKit firmware installs from CANLens on TCP 62402, token-checked and only while offroad, see ota()
 #  - every 10 min: delete camera video (keeping rlogs/qlogs and bookmarks) that is over a day old while parked, and the
-#    oldest of the rest, driving too, until LOW_FREE of the log drive is free
+#    oldest of the rest, driving too, until LOW_FREE of the log drive is free. What still has to go to GitHub stays longest
 import contextlib
 import ctypes
 import gc
@@ -32,6 +32,7 @@ from openpilot.common.hardware.usb import read
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.time_helpers import MIN_DATE, system_time_valid
+from openpilot.sunnypilot.system import github_uploader
 from openpilot.system.loggerd.deleter import get_preserved_segments
 from openpilot.system.loggerd.uploader import listdir_by_creation
 
@@ -407,6 +408,7 @@ def clean_video(onroad):
     return
   # like loggerd's deleter: never a bookmarked segment (and the two before it) or one a process holds a lock on
   keep = get_preserved_segments(listdir_by_creation(Paths.log_root()))
+  waiting = set(github_uploader.waiting(Params()))
   files = []
   for f in glob.glob(VIDEO):
     seg = os.path.dirname(f)
@@ -418,8 +420,9 @@ def clean_video(onroad):
     except OSError:
       pass
   files.sort()
-  for t, size, f in files[:-3]:  # oldest first; not the segment being written
-    if short <= 0 and not first < t < last:
+  # what GitHub still has to get last, then oldest first; not the segment being written
+  for t, size, f in sorted(files[:-3], key=lambda file: file[2] in waiting):
+    if short <= 0 and (f in waiting or not first < t < last):
       continue
     try:
       os.remove(f)

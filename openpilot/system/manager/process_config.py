@@ -77,6 +77,9 @@ def use_copyparty(started, params, CP: car.CarParams) -> bool:
 def canlens_bridge(started: bool, params: Params, CP: car.CarParams) -> bool:
   return params.get_bool("CanLensBridge")
 
+def github_uploads(started: bool, params: Params, CP: car.CarParams) -> bool:
+  return params.get_bool("GithubUploads")
+
 def sunnylink_ready_shim(started, params, CP: car.CarParams) -> bool:
   """Shim for sunnylink_ready to match the process manager signature."""
   return sunnylink_ready(params)
@@ -200,6 +203,8 @@ procs += [
   PythonProcess("canlens_bridge", "openpilot.sunnypilot.system.canlens_bridge", canlens_bridge),
 
   PythonProcess("wifi_watchdog", "openpilot.sunnypilot.system.wifi_watchdog", always_run, enabled=COMMA_HARDWARE),
+
+  PythonProcess("github_uploader", "openpilot.sunnypilot.system.github_uploader", and_(uploader_ready, github_uploads), enabled=COMMA_HARDWARE),
 
   PythonProcess("gps_fuser", "openpilot.sunnypilot.selfdrive.locationd.gps_fuser", only_onroad),
 
