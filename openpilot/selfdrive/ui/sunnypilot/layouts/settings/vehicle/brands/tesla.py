@@ -19,6 +19,7 @@ ROUTE_STATUS = {
   "phone": lambda: tr("Close the sunnylink app"),
   "searching": lambda: tr("Looking for the car"),
   "no_car": lambda: tr("Car not found"),
+  "no_vin": lambda: tr("Drive once first"),
   "no_answer": lambda: tr("The car doesn't answer"),
 }
 
@@ -43,7 +44,7 @@ class TeslaSettings(BrandSettings):
     self.route_toggle = toggle_item_sp(
       tr("Route From the Car (Beta)"),
       tr("Reads the destination you set on the car's screen over Bluetooth, for the Highway Lane Guide. Needs Bluetooth on. " +
-         "It uses a key that can only read, and it can't connect while the sunnylink app is connected."),
+         "It uses a key that can only read. While you're in the car, it and the sunnylink app can't both be connected."),
       param="TeslaRoute",
     )
     self.route_key_button = button_item_sp(

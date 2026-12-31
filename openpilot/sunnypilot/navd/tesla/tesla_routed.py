@@ -4,6 +4,7 @@
 The car only answers with a destination for about half a second after it is set. While the route runs its
 answer is too long for Bluetooth, so this keeps asking, and tells the driver when it missed the moment.
 """
+import contextlib
 import math
 import os
 import signal
@@ -62,7 +63,7 @@ def create_key() -> ec.EllipticCurvePrivateKey:
   return key
 
 
-class CarBus:
+class CanReader:
   """What the car says about itself on CAN."""
 
   def __init__(self):
@@ -99,18 +100,19 @@ class CarBus:
     return None
 
 
-def get_vin(bus: CarBus) -> str | None:
+def get_vin(bus: CanReader) -> str | None:
   """While parked, the panda may not listen to the bus with the VIN: use the one from last time."""
-  vin = bus.read_vin()
-  if vin is not None:
-    save(VIN_PATH, vin.encode())
-    return vin
-  try:
+  saved = None
+  with contextlib.suppress(OSError):
     with open(VIN_PATH) as f:
-      vin = f.read().strip()
-  except OSError:
-    return None
-  return vin if is_valid_vin(vin) else None
+      saved = f.read().strip()
+  vin = bus.read_vin()
+  if vin is None:
+    return saved if saved is not None and is_valid_vin(saved) else None
+  if vin != saved:
+    with contextlib.suppress(OSError):
+      save(VIN_PATH, vin.encode())
+  return vin
 
 
 class Route:
@@ -149,8 +151,8 @@ class Route:
       self.clear()
     self._last_answer = now
     self._empty = 0
-    if self._destination is not None and self._params.get("NavDestination") is None:
-      self._params.put("NavDestination", self._destination)  # cleared when the comma went offroad on the way
+    if self._destination is not None and self._params.get_bool("IsOffroad") and self._params.get("NavDestination") is None:
+      self._params.put("NavDestination", self._destination)  # a stop on the way cleared it
     self.set_status("route" if self._destination is not None else "missed")
 
   def on_failure(self, status: str):
@@ -165,7 +167,7 @@ class Route:
 
 
 class Reader:
-  def __init__(self, params, vin: str, bus: CarBus):
+  def __init__(self, params, vin: str, bus: CanReader):
     self._params = params
     self._vin = vin
     self._bus = bus
@@ -178,10 +180,12 @@ class Reader:
 
   def close(self):
     self._route.clear()
-    self._params.remove(STATUS_KEY)
+    self._params.remove(PAIR_KEY)
 
   def step(self):
     """One connection to the car, for as long as it lasts."""
+    if self._phone_wanted():
+      return
     pair = self._params.get_bool(PAIR_KEY)
     if not pair and (self._key is None or time.monotonic() < self._refused_until):
       self._route.set_status("not_paired")
@@ -206,11 +210,17 @@ class Reader:
       if link is not None:
         link.close()
 
+  def _phone_wanted(self) -> bool:
+    # the kernel doesn't advertise during a connection, so a new phone couldn't find the comma
+    return (self._params.get("SunnylinkLocalConnectPhoneWindow") or {}).get("state", "closed") != "closed"
+
   def _on_failure(self, connected: bool):
     self._failures += 1
     if self._failures >= MAX_FAILURES:
       self._failures = 0
       self._address = None
+      self._params.remove(PAIR_KEY)
+      self._vin = get_vin(self._bus) or self._vin  # the saved one can be another car's
       phone = (self._params.get("SunnylinkLocalBluetoothStatus") or {}).get("connected")
       self._route.on_failure("no_answer" if connected else "phone" if phone else "no_car")
 
@@ -230,7 +240,7 @@ class Reader:
     assert self._key is not None
     tesla = Car(link, self._key, self._vin)
     tesla.handshake()
-    while self._bus.in_use():
+    while self._bus.in_use() and not self._phone_wanted():
       try:
         self._route.on_destination(tesla.destination(), time.monotonic())
       except AnswerTooLong:
@@ -244,23 +254,29 @@ def main():
   for sig in (signal.SIGINT, signal.SIGTERM):
     signal.signal(sig, lambda *_: sys.exit(0))
 
-  params, bus = Params(), CarBus()
+  params, bus = Params(), CanReader()
   reader = None
   try:
     while True:
       if bus.in_use():
-        if reader is None and (vin := get_vin(bus)) is not None:
-          reader = Reader(params, vin, bus)
         if reader is not None:
           reader.step()
+        elif (vin := get_vin(bus)) is not None:
+          reader = Reader(params, vin, bus)
+          continue
+        else:
+          params.put(STATUS_KEY, "no_vin")
         bus.wait(RETRY_WAIT)
-      elif reader is not None:
-        reader.close()
-        reader = None
+      elif params.get(STATUS_KEY) is not None:
+        if reader is not None:
+          reader.close()
+          reader = None
+        params.remove(STATUS_KEY)
       time.sleep(POLL_WAIT)
   finally:
     if reader is not None:
       reader.close()
+    params.remove(STATUS_KEY)
 
 
 if __name__ == "__main__":

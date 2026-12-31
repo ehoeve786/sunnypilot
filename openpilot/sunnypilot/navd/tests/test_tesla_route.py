@@ -277,7 +277,10 @@ class TestRoute(OpenpilotTestCase):
     params = FakeParams()
     route = tesla_routed.Route(params)
     route.on_destination(SFU, 100.0)
-    params.remove("NavDestination")  # the comma went offroad on the way
+    params.remove("NavDestination")  # navd removes it on arrival
+    route.on_running(110.0)
+    self.assertIsNone(params.get("NavDestination"))
+    params.put("IsOffroad", True)  # a stop on the way
     route.on_running(120.0)
     self.assertEqual(params.history, ["route"])
     self.assertIsNotNone(params.get("NavDestination"))
@@ -302,7 +305,9 @@ class TestReader(OpenpilotTestCase):
     monkeypatch.setattr(tesla_routed, "load_key", lambda: key)
     monkeypatch.setattr(tesla_routed, "create_key", lambda: CLIENT_KEY)
     params = FakeParams(**values)
-    return tesla_routed.Reader(params, VIN, SimpleNamespace(in_use=lambda: True)), params
+    monkeypatch.setattr(tesla_routed, "VIN_PATH", "/dev/null/vin")
+    bus: Any = SimpleNamespace(in_use=lambda: True, read_vin=lambda: VIN)
+    return tesla_routed.Reader(params, VIN, bus), params
 
   def test_reads(self, monkeypatch):
     tesla = FakeCar([None, SFU, "running", "running"])
@@ -313,7 +318,6 @@ class TestReader(OpenpilotTestCase):
     self.assertEqual(params.get(tesla_routed.ADDRESS_KEY), "AA:BB:CC:DD:EE:FF")
     reader.close()
     self.assertIsNone(params.get("NavDestination"))
-    self.assertIsNone(params.get(tesla_routed.STATUS_KEY))
 
   def test_pairs_only_when_asked(self, monkeypatch):
     tesla = FakeCar([SFU], paired=False)
@@ -333,6 +337,18 @@ class TestReader(OpenpilotTestCase):
     reader.step()
     self.assertEqual(params.history, ["searching", "not_paired"])
 
+  def test_leaves_the_radio_to_a_new_phone(self, monkeypatch):
+    tesla = FakeCar([SFU])
+    reader, _ = self.make(monkeypatch, tesla, SunnylinkLocalConnectPhoneWindow={"state": "open"})
+    reader.step()
+    self.assertEqual(tesla.requests, [])
+
+  def test_forgets_a_request_that_failed(self, monkeypatch):
+    reader, params = self.make(monkeypatch, FakeCar(), TeslaRoutePair=True)
+    params.put(tesla_routed.PAIR_KEY, True)
+    reader.close()
+    self.assertFalse(params.get_bool(tesla_routed.PAIR_KEY))
+
   def test_says_when_the_car_is_not_there(self, monkeypatch):
     def not_found(name, timeout):
       raise CarError("car not found")
@@ -344,13 +360,13 @@ class TestReader(OpenpilotTestCase):
       self.assertEqual(params.history, ["searching", status])
 
 
-class TestCarBus(OpenpilotTestCase):
+class TestCanReader(OpenpilotTestCase):
   def make(self, monkeypatch, *messages):
     """Each message is (address, bus, data)."""
     inbox = [SimpleNamespace(can=[SimpleNamespace(address=address, src=src, dat=data)]) for address, src, data in messages]
     monkeypatch.setattr(tesla_routed.messaging, "sub_sock", lambda *args, **kwargs: None)
     monkeypatch.setattr(tesla_routed.messaging, "recv_one_or_none", lambda sock: inbox.pop(0) if inbox else None)
-    return tesla_routed.CarBus()
+    return tesla_routed.CanReader()
 
   def test_vin(self, monkeypatch):
     vin = VIN.encode()
@@ -370,6 +386,7 @@ class TestVin(OpenpilotTestCase):
   def test_keeps_the_last_one(self, monkeypatch):
     with tempfile.TemporaryDirectory() as folder:
       monkeypatch.setattr(tesla_routed, "VIN_PATH", f"{folder}/keys/vin")
-      silent, known = SimpleNamespace(read_vin=lambda: None), SimpleNamespace(read_vin=lambda: VIN)
+      silent: Any = SimpleNamespace(read_vin=lambda: None)
+      known: Any = SimpleNamespace(read_vin=lambda: VIN)
       self.assertEqual([tesla_routed.get_vin(bus) for bus in (silent, known, silent)], [None, VIN, VIN])
       self.assertEqual(os.stat(f"{folder}/keys/vin").st_mode & 0o777, 0o600)
