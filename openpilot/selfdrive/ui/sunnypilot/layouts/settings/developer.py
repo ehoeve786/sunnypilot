@@ -12,15 +12,15 @@ from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.layouts.settings.developer import DeveloperLayout
 from openpilot.common.hardware import PC
 from openpilot.common.hardware.hw import Paths
-from openpilot.sunnypilot.system import github_uploader
+from openpilot.selfdrive.ui.sunnypilot.layouts.settings.github_sign_in import GithubSignIn
+from openpilot.sunnypilot.system import github_login
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.widgets import DialogResult
-from openpilot.system.ui.widgets.confirm_dialog import ConfirmDialog, alert_dialog
+from openpilot.system.ui.widgets.confirm_dialog import ConfirmDialog
 from openpilot.system.ui.widgets.list_view import button_item
 
 from openpilot.system.ui.sunnypilot.widgets.html_render import HtmlModalSP
-from openpilot.system.ui.sunnypilot.widgets.input_dialog import InputDialogSP
 from openpilot.system.ui.sunnypilot.widgets.list_view import button_item_sp, multiple_button_item_sp, toggle_item_sp
 
 PREBUILT_PATH = os.path.join(Paths.comma_home(), "prebuilt") if PC else "/data/openpilot/prebuilt"
@@ -56,13 +56,12 @@ class DeveloperLayoutSP(DeveloperLayout):
                                                    "parked, all of its buses stay on while the app is connected."), param="CanLensBridge")
 
     self.github_uploads_toggle = toggle_item_sp(tr("GitHub Uploads"),
-                                                tr("Uploads the rlogs of every drive, and the video picked below, to {}. They show where you drive: " +
-                                                   "nothing is sent unless that repository is private. An hour of driving is about 0.7 GB of rlogs."
-                                                   ).format(github_uploader.REPO), param="GithubUploads")
-    self.github_token_btn = button_item_sp(tr("GitHub Token"), lambda: tr("REMOVE") if github_uploader.read_token() else tr("ADD"),
-                                           tr("A fine-grained token for only that repository, with Contents: Read and write. " +
-                                              "It is kept on this device, readable to anyone with SSH access."), callback=self._on_github_token_clicked)
-    self.github_token_btn.action_item.set_value(lambda: ui_state.params.get("GithubUploadStatus") or "")
+                                                tr("Uploads the logs of every drive, startup and crash logs, and the video picked below to a private repository of " +
+                                                   "your GitHub account. They show where you drive: nothing is sent unless that repository is private. " +
+                                                   "An hour of driving is about 0.8 GB."), param="GithubUploads")
+    self.github_account_btn = button_item_sp(tr("GitHub Account"), lambda: tr("SIGN OUT") if github_login.load() else tr("SIGN IN"),
+                                             self._github_account_description, callback=self._on_github_account_clicked)
+    self.github_account_btn.action_item.set_value(lambda: ui_state.params.get("GithubUploadStatus") or "")
     self.github_video_buttons = multiple_button_item_sp(tr("GitHub Video"),
                                                         tr("Small is low resolution, about 0.14 GB an hour. Road adds the road camera, about 4.5 GB an hour. " +
                                                            "All adds the wide camera, about as much again, and the driver camera if it is recorded."),
@@ -76,28 +75,25 @@ class DeveloperLayoutSP(DeveloperLayout):
     self.error_log_btn = button_item(tr("Error Log"), tr("VIEW"), tr("View the error log for sunnypilot crashes."), callback=self._on_error_log_clicked)
 
     self.items: list = [self.show_advanced_controls, self.enable_github_runner_toggle, self.enable_copyparty_toggle, self.canlens_bridge_toggle,
-                        self.github_uploads_toggle, self.github_token_btn, self.github_video_buttons, self.github_metered_toggle,
+                        self.github_uploads_toggle, self.github_account_btn, self.github_video_buttons, self.github_metered_toggle,
                         self.prebuilt_toggle, self.error_log_btn,]
 
-  def _on_github_token_clicked(self):
-    if github_uploader.read_token():
-      gui_app.push_widget(ConfirmDialog(tr("Remove the GitHub token? Uploads stop until another one is added."), tr("Remove"),
-                                        callback=self._on_github_token_removed))
+  @staticmethod
+  def _github_account_description():
+    if repo := github_login.load().get('repo'):
+      return tr("Drives go to {}. The login is kept on this device, readable to anyone with SSH access.").format(repo)
+    return tr("Scan a QR code with your phone to sign in. A private repository for your drives is made for you.")
+
+  @staticmethod
+  def _on_github_account_clicked():
+    def sign_out(result):
+      if result == DialogResult.CONFIRM:
+        github_login.sign_out()
+
+    if github_login.load():
+      gui_app.push_widget(ConfirmDialog(tr("Sign out of GitHub? Uploads stop until you sign in again."), tr("Sign out"), callback=sign_out))
     else:
-      InputDialogSP(tr("Enter your GitHub token"), callback=self._on_github_token_entered, min_text_size=1).show()
-
-  @staticmethod
-  def _on_github_token_removed(result):
-    if result == DialogResult.CONFIRM:
-      github_uploader.remove_token()
-
-  @staticmethod
-  def _on_github_token_entered(result, token):
-    if result == DialogResult.CONFIRM:
-      try:
-        github_uploader.save_token(token)
-      except (ValueError, OSError) as e:
-        gui_app.push_widget(alert_dialog(str(e)))
+      gui_app.push_widget(GithubSignIn())
 
   @staticmethod
   def _on_prebuilt_toggled(state):
@@ -147,7 +143,7 @@ class DeveloperLayoutSP(DeveloperLayout):
       self.prebuilt_toggle.set_description(tr("Quickboot mode requires updates to be disabled.<br>Enable 'Disable Updates' in the Software panel first."))
 
     github_uploads = ui_state.params.get_bool("GithubUploads")
-    self.github_token_btn.set_visible(github_uploads or bool(github_uploader.read_token()))
+    self.github_account_btn.set_visible(github_uploads or bool(github_login.load()))
     self.github_video_buttons.set_visible(github_uploads)
     self.github_metered_toggle.set_visible(github_uploads)
 

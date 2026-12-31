@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-# Sends finished rlogs, and the video picked in Settings > Developer, to a private GitHub repository. Files go in a release
-# per day (UTC), named like CANLens names its own, and stay on this device until the deleter needs the space.
-import getpass
+# Sends finished rlogs, qlogs, startup and crash logs, and the video picked in Settings > Developer, to a private repository of the GitHub account
+# signed in there. Files go in a release per day (UTC) and stay on this device until the deleter needs the space.
 import hashlib
 import os
 import re
-import sys
 import time
 from collections import Counter
 from datetime import UTC, datetime
@@ -20,7 +18,8 @@ from openpilot.common.hardware.hw import Paths
 from openpilot.common.params import Params
 from openpilot.common.realtime import set_core_affinity
 from openpilot.common.swaglog import cloudlog
-from openpilot.common.utils import atomic_write
+from openpilot.sunnypilot.system import github_login
+from openpilot.sunnypilot.system.github_login import GithubError
 from openpilot.sunnypilot.system.wifi_watchdog import call
 from openpilot.system.loggerd.uploader import listdir_by_creation
 from openpilot.system.loggerd.xattr_cache import getxattr, setxattr
@@ -28,11 +27,9 @@ from openpilot.system.ui.lib.networkmanager import NM, NM_IFACE, NM_PATH
 
 NetworkType = log.DeviceState.NetworkType
 
-REPO = 'ehoeve786/canlens-logs'
-API = f'https://api.github.com/repos/{REPO}'
-UPLOADS = f'https://uploads.github.com/repos/{REPO}'
-TOKEN = '/data/tools/github-upload-token'  # not a param: rlogs, backups and Sunnylink carry those
-TOKEN_FORM = re.compile(r'github_pat_\w+', re.ASCII)  # fine-grained only: a classic token opens every repository
+UPLOADS = 'https://uploads.github.com'
+LOGS = ('rlog.zst', 'qlog.zst')
+OTHER = 'other logs'
 VIDEO = ((), ('qcamera.ts',), ('qcamera.ts', 'fcamera.hevc'), ('qcamera.ts', 'fcamera.hevc', 'ecamera.hevc', 'dcamera.hevc'))
 SENT_ATTR = 'user.github.upload'
 
@@ -48,59 +45,45 @@ MAX_LINK_WAIT = 120.0
 
 
 class Interrupted(Exception):
-  """The file may not go on: the network changed, or the token."""
+  """The file may not go on: the network changed, or the login."""
 
 
-class GithubError(Exception):
-  """The message is shown in Settings."""
-  def __init__(self, message, wait=0.0):
-    super().__init__(message)
-    self.wait = wait
+def is_sent(path):
+  """A crash log may grow after it was sent, so the mark is the time it was changed last."""
+  return getxattr(path, SENT_ATTR) == str(os.stat(path).st_mtime_ns).encode()
 
 
-def read_token():
-  try:
-    with open(TOKEN) as f:
-      token = f.read().strip()
-  except OSError:
-    return ''
-  return token if TOKEN_FORM.fullmatch(token) else ''
-
-
-def save_token(token):
-  token = token.strip()
-  if not TOKEN_FORM.fullmatch(token):
-    raise ValueError("That isn't a fine-grained GitHub token. Those start with github_pat_.")
-  os.makedirs(os.path.dirname(TOKEN), exist_ok=True)
-  with atomic_write(TOKEN, overwrite=True) as f:  # only its owner can read it
-    f.write(token)
-
-
-def remove_token():
-  try:
-    os.remove(TOKEN)
-  except FileNotFoundError:
-    pass
+def is_other(folder):
+  return folder == Paths.crash_log_root() or os.path.basename(folder) in ('boot', 'crash')
 
 
 def waiting(params):
-  """The finished files that aren't on GitHub yet: rlogs before video, oldest first."""
-  if not params.get_bool("GithubUploads") or not read_token():
+  """The finished files that aren't on GitHub yet: rlogs, qlogs, startup and crash logs, then video, each oldest first."""
+  if not params.get_bool("GithubUploads") or not github_login.load():
     return []
-  wanted = {name: [] for name in ('rlog.zst', *VIDEO[params.get("GithubUploadVideo", return_default=True)])}
-  for segment in listdir_by_creation(Paths.log_root()):
-    segment = os.path.join(Paths.log_root(), segment)
+  root = Paths.log_root()
+  wanted = {name: [] for name in (*LOGS, OTHER, *VIDEO[params.get("GithubUploadVideo", return_default=True)])}
+  for folder in (Paths.crash_log_root(), *(os.path.join(root, d) for d in listdir_by_creation(root))):
     try:
-      names = os.listdir(segment)
+      names = sorted(os.listdir(folder))
       if any(name.endswith('.lock') for name in names):
         continue
-      for name in wanted.keys() & names:
-        path = os.path.join(segment, name)
-        if getxattr(path, SENT_ATTR) is None and os.path.getsize(path):
-          wanted[name].append(path)
-    except OSError:  # just deleted
+      for name in names:
+        files = wanted.get(OTHER if is_other(folder) else name)
+        path = os.path.join(folder, name)
+        if files is not None and os.path.isfile(path) and os.path.getsize(path) and not is_sent(path):
+          files.append(path)
+    except OSError:  # none yet, or just deleted
       pass
   return [path for paths in wanted.values() for path in paths]
+
+
+def asset_name(path, changed):
+  folder, name = os.path.split(path)
+  if folder == Paths.crash_log_root():
+    name = f'{changed:%H%M%S}--{name}'
+  # GitHub renames files with other characters
+  return re.sub(r'[^A-Za-z0-9._-]', '_', f'{os.path.basename(folder)}--{name}')
 
 
 def metered(device_state):
@@ -131,7 +114,7 @@ class Body:
   def read(self, size=-1):
     now = time.monotonic()
     if now >= self.next_check:
-      if not self.uploader.network_allowed() or read_token() != self.uploader.token:
+      if not self.uploader.network_allowed() or github_login.load() != self.uploader.login:
         raise Interrupted
       self.driving = not self.uploader.params.get_bool("IsOffroad")
       self.next_check = now + CHECK_PERIOD
@@ -147,14 +130,15 @@ class Uploader:
     self.params = Params()
     self.sm = messaging.SubMaster(['deviceState'])
     self.session = requests.Session()
-    self.session.headers.update({'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28'})
+    self.session.headers.update(github_login.HEADERS)
+    self.login = {}
+    self.repo = ''
     self.day = None  # whose release is loaded
     self.release = 0
     self.room = 0
     self.assets = {}  # name: (id, digest)
     self.failures = 0
     self.attempts = Counter()
-    self.token = ''
     self.status = None
 
   def show(self, status):
@@ -175,13 +159,13 @@ class Uploader:
       return r
     cloudlog.warning(f"github_uploader: {method} {url} {r.status_code} {r.text[:500]}")
     if r.status_code == 401:
-      raise GithubError("GitHub refused the token")
+      raise GithubError("GitHub refused the login")
     if r.status_code in (403, 429):
       if r.status_code == 429 or 'Retry-After' in r.headers or 'rate limit' in r.text.lower():
         raise GithubError("GitHub asked to wait", wait=float(r.headers.get('Retry-After', 60)))
-      raise GithubError("The token isn't allowed to upload")
+      raise GithubError("GitHub doesn't allow the upload")
     if r.status_code == 404:
-      raise GithubError("The token can't open the repository")
+      raise GithubError("The repository can't be opened")
     raise GithubError(f"GitHub error {r.status_code}")
 
   def load_release(self, day):
@@ -189,14 +173,14 @@ class Uploader:
     self.assets = {}
     for suffix in ('', *(f'-{c}' for c in 'bcdefghijklmnopqrstuvwxyz')):
       tag = f'drives-{day}{suffix}'
-      r = self.request('GET', f'{API}/releases/tags/{tag}', ok=(200, 404))
+      r = self.request('GET', f'{github_login.API}/repos/{self.repo}/releases/tags/{tag}', ok=(200, 404))
       if r.status_code == 404:
-        r = self.request('POST', f'{API}/releases', ok=(201,), json={
+        r = self.request('POST', f'{github_login.API}/repos/{self.repo}/releases', ok=(201,), json={
           'tag_name': tag, 'name': tag, 'body': "Drive logs, uploaded by the comma.", 'make_latest': 'false'})
       self.release = r.json()['id']
       assets = []
       for page in range(1, MAX_ASSETS // PAGE + 1):
-        found = self.request('GET', f'{API}/releases/{self.release}/assets', params={'per_page': PAGE, 'page': page}).json()
+        found = self.request('GET', f'{github_login.API}/repos/{self.repo}/releases/{self.release}/assets', params={'per_page': PAGE, 'page': page}).json()
         assets += found
         if len(found) < PAGE:
           break
@@ -206,25 +190,40 @@ class Uploader:
         return
     raise GithubError(f"The releases of {day} are full")
 
-  def upload(self, path):
-    if self.request('GET', API).json().get('private') is not True:
+  def use(self, login):
+    self.login = login
+    self.session.headers['Authorization'] = f"Bearer {login['token']}"
+
+  def check_repo(self):
+    url = f"{github_login.API}/repos/{self.login['repo']}"
+    r = self.request('GET', url, ok=(200, 401))
+    if r.status_code == 401:
+      self.use(github_login.renew(self.login))
+      r = self.request('GET', url)
+    if r.json()['private'] is not True:
       raise GithubError("The repository isn't private")
+    self.repo = r.json()['full_name']  # it may have a new name
+
+  def upload(self, path):
+    self.check_repo()
 
     with open(path, 'rb') as f:
-      day = datetime.fromtimestamp(os.fstat(f.fileno()).st_mtime, UTC).strftime('%Y-%m-%d')
+      st = os.fstat(f.fileno())
+      changed = datetime.fromtimestamp(st.st_mtime, UTC)
+      day = f'{changed:%Y-%m-%d}'
       loaded, self.day = self.day, None  # after a failure, look again at what is on GitHub
       if day != loaded or self.room <= 0:
         self.load_release(day)
 
-      name = f'{os.path.basename(os.path.dirname(path))}--{os.path.basename(path)}'
+      name = asset_name(path, changed)
       asset, digest = self.assets.get(name, (None, None))
       if asset is None or digest != f"sha256:{hashlib.file_digest(f, 'sha256').hexdigest()}":
         if asset is not None:  # cut off halfway
-          self.request('DELETE', f'{API}/releases/assets/{asset}', ok=(204, 404))
+          self.request('DELETE', f'{github_login.API}/repos/{self.repo}/releases/assets/{asset}', ok=(204, 404))
           f.seek(0)
         self.attempts[path] += 1
         body = Body(f, self)
-        r = self.request('POST', f'{UPLOADS}/releases/{self.release}/assets', ok=(201, 400, 422), params={'name': name}, data=body,
+        r = self.request('POST', f'{UPLOADS}/repos/{self.repo}/releases/{self.release}/assets', ok=(201, 400, 422), params={'name': name}, data=body,
                          headers={'Content-Type': 'application/octet-stream'})
         if r.status_code != 201:
           cloudlog.error(f"github_uploader: {name} refused: {r.status_code} {r.text[:500]}")
@@ -234,16 +233,16 @@ class Uploader:
         self.room -= 1
       self.day = day
 
-    setxattr(path, SENT_ATTR, b'1')
+    setxattr(path, SENT_ATTR, str(st.st_mtime_ns).encode())
 
   def backoff(self, longest):
     self.failures = min(self.failures + 1, 10)
     return min(IDLE_WAIT * 2 ** self.failures, longest)
 
-  def step(self, token):
+  def step(self, login):
     """Uploads a file. Returns how long to wait before the next one."""
-    if not token:
-      self.show("No token")
+    if not login:
+      self.show("Not signed in")
       return IDLE_WAIT
     unsent = waiting(self.params)
     files = [f for f in unsent if self.attempts[f] < ATTEMPTS]
@@ -260,8 +259,9 @@ class Uploader:
       return IDLE_WAIT
 
     self.show(f"{len(files)} files to go")
-    self.token = token
-    self.session.headers['Authorization'] = f'Bearer {token}'
+    if login != self.login:
+      self.use(login)
+      self.day = None
     try:
       self.upload(min(files, key=lambda f: self.attempts[f]))  # one that keeps failing doesn't hold up the rest
     except Interrupted:
@@ -284,20 +284,16 @@ def main():
   set_core_affinity([0, 1, 2, 3])
   uploader = Uploader()
   while True:
-    token = read_token()
+    login = github_login.load()
     try:
-      wait = uploader.step(token)
+      wait = uploader.step(login)
     except Exception:
       cloudlog.exception("github_uploader failed")
       wait = 60.0
     until = time.monotonic() + wait
-    while time.monotonic() < until and read_token() == token:  # a new token gets its try at once
+    while time.monotonic() < until and github_login.load() == login:  # a new login gets its try at once
       time.sleep(1.0)
 
 
 if __name__ == "__main__":
-  if sys.argv[1:] == ['token']:
-    save_token(getpass.getpass("GitHub token (nothing shows while you paste it): "))
-    print("Saved.")
-  else:
-    main()
+  main()

@@ -246,9 +246,9 @@ class TestDashKitCleanup(OpenpilotTestCase):
 
   def test_video_on_its_way_to_github_stays_until_space_runs_short(self):
     video = [self.segment(n, self.now - 2 * 86400) for n in range(1, 6)]
-    self.enterContext(mock.patch.object(xattr_cache, '_getxattr',
-                                        lambda path, name: b'1' if (path, name) == (str(video[1]), 'user.github.upload') else None))
-    self.enterContext(mock.patch.object(dashkitd.github_uploader, 'read_token', lambda: 'github_pat_x'))
+    sent = {(str(video[1]), 'user.github.upload'): str(video[1].stat().st_mtime_ns).encode()}
+    self.enterContext(mock.patch.object(xattr_cache, '_getxattr', lambda path, name: sent.get((path, name))))
+    self.enterContext(mock.patch.object(dashkitd.github_uploader.github_login, 'load', lambda: {'repo': 'x'}))
     params = Params()
     params.put_bool("GithubUploads", True, block=True)
     params.put("GithubUploadVideo", 2, block=True)

@@ -29,9 +29,9 @@ class TestBluetoothSettings(OpenpilotTestCase):
       all_keys=lambda: [b"IsMetric", b"SunnylinkLocalBleGrants"], remove=removed.append)))
     mocker.patch.object(device, "ConfirmDialog", side_effect=lambda text, confirm_text, callback: callback)
     mocker.patch.object(device.gui_app, "push_widget", side_effect=lambda callback: callback(DialogResult.CONFIRM))
-    remove_token = mocker.patch.object(device.github_uploader, "remove_token")
+    sign_out = mocker.patch.object(device.github_login, "sign_out")
     reboot = mocker.patch.object(device.HARDWARE, "reboot")
     device.DeviceLayoutSP._reset_settings()
     assert removed == [b"IsMetric"]
-    remove_token.assert_called_once_with()
+    sign_out.assert_called_once_with()
     reboot.assert_called_once_with()

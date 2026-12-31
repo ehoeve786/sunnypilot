@@ -8,7 +8,7 @@ from openpilot.selfdrive.ui.layouts.settings.device import DeviceLayout
 from openpilot.selfdrive.ui.onroad.cabin_camera_dialog import CabinCameraDialog
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.common.hardware import HARDWARE
-from openpilot.sunnypilot.system import github_uploader
+from openpilot.sunnypilot.system import github_login
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.sunnypilot.widgets.list_view import option_item_sp, multiple_button_item_sp, button_item_sp, \
@@ -152,7 +152,7 @@ class DeviceLayoutSP(DeviceLayout):
         for _key in ui_state.params.all_keys():
           if not _key.startswith(b"SunnylinkLocal"):
             ui_state.params.remove(_key)
-        github_uploader.remove_token()
+        github_login.sign_out()
         HARDWARE.reboot()
 
     def _second_confirm(result: int):

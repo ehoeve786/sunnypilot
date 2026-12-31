@@ -2,7 +2,6 @@ import hashlib
 import json
 import os
 import re
-import stat
 import tempfile
 import threading
 import time
@@ -14,10 +13,11 @@ from urllib.parse import parse_qs, urlsplit
 
 from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
-from openpilot.sunnypilot.system import github_uploader
+from openpilot.sunnypilot.system import github_login, github_uploader
 from openpilot.system.loggerd import xattr_cache
 
-TOKEN = 'github_pat_abc_123'
+REPO = '/repos/me/comma-drives'
+LOGIN = {'token': 'ghu_1', 'refresh_token': 'ghr_1', 'repo': 'me/comma-drives'}
 DAY = 1798675200  # 2026-12-31
 NetworkType = github_uploader.NetworkType
 
@@ -26,6 +26,8 @@ class FakeGithub(ThreadingHTTPServer):
   def __init__(self):
     super().__init__(('127.0.0.1', 0), Handler)
     self.private = True
+    self.token, self.refresh_token = 'ghu_1', 'ghr_1'
+    self.name = 'me/comma-drives'
     self.limited = self.cut_off = self.lose_reply = False
     self.refuse = '\0'  # in a file's name
     self.requests, self.tags, self.assets = [], [], []
@@ -49,23 +51,29 @@ class Handler(BaseHTTPRequestHandler):
     url = urlsplit(self.path)
     query = {k: v[0] for k, v in parse_qs(url.query).items()}
     s.requests.append((self.command, url.path))
-    if self.headers['Authorization'] != f'Bearer {TOKEN}':
+    if url.path == '/login/oauth/access_token':
+      form = {k: v[0] for k, v in parse_qs(self.rfile.read(int(self.headers['Content-Length'])).decode()).items()}
+      if form['grant_type'] != 'refresh_token' or form['refresh_token'] != s.refresh_token:
+        return self.answer(200, {'error': 'bad_refresh_token'})
+      s.token, s.refresh_token = s.token + '1', s.refresh_token + '1'
+      return self.answer(200, {'access_token': s.token, 'refresh_token': s.refresh_token})
+    if self.headers['Authorization'] != f'Bearer {s.token}':
       return self.answer(401, {'message': 'Bad credentials'})
     if s.limited:
       return self.answer(403, {'message': 'You have exceeded a secondary rate limit.'}, [('Retry-After', 120)])
 
-    if url.path == '/repo':
-      return self.answer(200, {'private': s.private})
-    if m := re.fullmatch('/repo/releases/tags/(.+)', url.path):
+    if url.path == REPO:
+      return self.answer(200, {'private': s.private, 'full_name': s.name})
+    if m := re.fullmatch(f'/repos/{s.name}/releases/tags/(.+)', url.path):
       return self.answer(200, {'id': s.tags.index(m[1])}) if m[1] in s.tags else self.answer(404, {'message': 'Not Found'})
-    if self.command == 'POST' and url.path == '/repo/releases':
+    if self.command == 'POST' and url.path == f'/repos/{s.name}/releases':
       s.tags.append(json.loads(self.rfile.read(int(self.headers['Content-Length'])))['tag_name'])
       return self.answer(201, {'id': len(s.tags) - 1})
     if self.command == 'DELETE':
       s.assets = [a for a in s.assets if a['id'] != int(url.path.rsplit('/', 1)[1])]
       return self.answer(204)
 
-    release = int(url.path.split('/')[3])
+    release = int(url.path.split('/')[5])
     here = [a for a in s.assets if a['release'] == release]
     if self.command == 'GET':
       n, page = int(query['per_page']), int(query['page'])
@@ -88,7 +96,6 @@ class Handler(BaseHTTPRequestHandler):
 class TestGithubUploader(OpenpilotTestCase):
   def setup_method(self):
     self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-    self.token = self.root / 'tools' / 'token'
     self.logs = self.root / 'logs'
     self.logs.mkdir()
 
@@ -97,10 +104,13 @@ class TestGithubUploader(OpenpilotTestCase):
     self.addCleanup(self.github.server_close)
     self.addCleanup(self.github.shutdown)
 
-    url = f'http://127.0.0.1:{self.github.server_port}/repo'
-    for name, value in (('API', url), ('UPLOADS', url), ('TOKEN', str(self.token))):
-      self.enterContext(mock.patch.object(github_uploader, name, value))
+    url = f'http://127.0.0.1:{self.github.server_port}'
+    self.enterContext(mock.patch.object(github_uploader, 'UPLOADS', url))
+    for name, value in (('API', url), ('LOGIN_API', f'{url}/login'), ('FILE', str(self.root / 'tools' / 'login'))):
+      self.enterContext(mock.patch.object(github_login, name, value))
     self.enterContext(mock.patch.object(github_uploader.Paths, 'log_root', lambda: str(self.logs)))
+    self.crashes = self.root / 'crashes'
+    self.enterContext(mock.patch.object(github_uploader.Paths, 'crash_log_root', lambda: str(self.crashes)))
 
     # not every file system tests run on has these
     self.attrs = {}
@@ -115,7 +125,7 @@ class TestGithubUploader(OpenpilotTestCase):
     self.metered = self.enterContext(mock.patch.object(github_uploader, 'metered', return_value=False))
     self.enterContext(mock.patch.object(github_uploader.messaging, 'SubMaster', return_value=mock.MagicMock(__getitem__=lambda *_: self.network)))
     self.uploader = self.new_uploader()
-    github_uploader.save_token(TOKEN)
+    github_login.save(LOGIN)
 
   def new_uploader(self):
     uploader = github_uploader.Uploader()
@@ -131,7 +141,7 @@ class TestGithubUploader(OpenpilotTestCase):
     return d
 
   def run_until_idle(self):
-    while self.uploader.step(TOKEN) < github_uploader.IDLE_WAIT:
+    while self.uploader.step(github_login.load()) < github_uploader.IDLE_WAIT:
       pass
 
   def status(self):
@@ -140,29 +150,42 @@ class TestGithubUploader(OpenpilotTestCase):
   def on_github(self):
     return [a['name'].split('--', 3)[0][-1] + ' ' + a['name'].split('--')[-1] for a in self.github.assets if a['digest']]
 
-  def test_rlogs_go_first_then_the_picked_video(self):
+  def test_logs_go_first_then_the_picked_video(self):
     for n in (1, 2):
       self.segment(n)
     self.segment(3, ['rlog.zst', 'rlog.lock'])
     self.run_until_idle()
-    assert self.on_github() == ['1 rlog.zst', '2 rlog.zst', '1 qcamera.ts', '2 qcamera.ts']
+    assert self.on_github() == ['1 rlog.zst', '2 rlog.zst', '1 qlog.zst', '2 qlog.zst', '1 qcamera.ts', '2 qcamera.ts']
     assert self.github.assets[0]['name'] == '00000001--abcdef0123--0--rlog.zst'
     assert self.github.tags == ['drives-2026-12-31'] and self.status() == "Up to date"
 
     self.params.put("GithubUploadVideo", 3, block=True)
     self.run_until_idle()
-    assert self.on_github()[4:] == ['1 fcamera.hevc', '2 fcamera.hevc', '1 ecamera.hevc', '2 ecamera.hevc']
+    assert self.on_github()[6:] == ['1 fcamera.hevc', '2 fcamera.hevc', '1 ecamera.hevc', '2 ecamera.hevc']
 
     sent = len(self.github.requests)
     self.uploader = self.new_uploader()  # a restart sends nothing twice
     self.run_until_idle()
     assert len(self.github.requests) == sent
 
+  def test_startup_and_crash_logs(self):
+    for d, name in ((self.logs / 'boot', '00000001--abcdef0123.zst'), (self.logs / 'crash', '2026-12-31_a b.crash'), (self.crashes, 'error.txt')):
+      (d / 'folder').mkdir(parents=True)
+      (d / name).write_text("one")
+      os.utime(d / name, (DAY, DAY))
+    self.run_until_idle()
+    with open(self.crashes / 'error.txt', 'a') as f:  # goes again once it grew
+      f.write("two")
+    os.utime(self.crashes / 'error.txt', (DAY + 61, DAY + 61))
+    self.run_until_idle()
+    assert [a['name'] for a in self.github.assets] == ['crashes--000000--error.txt', 'boot--00000001--abcdef0123.zst', 'crash--2026-12-31_a_b.crash',
+                                                       'crashes--000101--error.txt']
+
   def test_nothing_goes_to_a_public_repository(self):
     self.segment(1)
     self.github.private = False
-    assert self.uploader.step(TOKEN) > github_uploader.GAP
-    assert self.github.requests == [('GET', '/repo')] and self.status() == "The repository isn't private"
+    assert self.uploader.step(github_login.load()) > github_uploader.GAP
+    assert self.github.requests == [('GET', REPO)] and self.status() == "The repository isn't private"
 
   def test_only_over_an_allowed_network(self):
     self.segment(1, ['rlog.zst'])
@@ -192,11 +215,11 @@ class TestGithubUploader(OpenpilotTestCase):
     self.run_until_idle()
     assert self.on_github() == ['1 rlog.zst'] and len(self.github.assets) == 1
 
-  def test_stops_when_the_token_is_removed_halfway(self):
+  def test_stops_when_signed_out_halfway(self):
     self.segment(1, ['rlog.zst'])
-    self.metered.side_effect = lambda device_state: github_uploader.remove_token()
+    self.metered.side_effect = lambda device_state: github_login.sign_out()
     self.params.put_bool("GithubUploadMetered", False, block=True)
-    self.uploader.step(TOKEN)
+    self.uploader.step(github_login.load())
     assert not self.on_github()
 
   def test_goes_on_after_a_dropped_link(self):
@@ -206,14 +229,14 @@ class TestGithubUploader(OpenpilotTestCase):
       self.attrs.clear()
       xattr_cache._cached_attributes.clear()
       setattr(self.github, how, True)
-      assert self.uploader.step(TOKEN) == 2 * github_uploader.IDLE_WAIT and self.status() == "No answer from GitHub"
+      assert self.uploader.step(github_login.load()) == 2 * github_uploader.IDLE_WAIT and self.status() == "No answer from GitHub"
       setattr(self.github, how, False)
       assert not self.attrs and len(self.github.assets) == 1
-      posts = self.github.requests.count(('POST', '/repo/releases/0/assets'))
+      posts = self.github.requests.count(('POST', f'{REPO}/releases/0/assets'))
       self.run_until_idle()
       assert self.on_github() == ['1 rlog.zst'] and len(self.github.assets) == 1 and self.status() == "Up to date"
       # what arrived whole isn't sent again
-      assert self.github.requests.count(('POST', '/repo/releases/0/assets')) - posts == (how == 'cut_off')
+      assert self.github.requests.count(('POST', f'{REPO}/releases/0/assets')) - posts == (how == 'cut_off')
 
   def test_a_full_release_gets_a_follower(self):
     for n in range(1, 6):
@@ -228,9 +251,9 @@ class TestGithubUploader(OpenpilotTestCase):
     self.segment(1, ['rlog.zst'])
     self.segment(2, ['rlog.zst'])
     self.github.refuse = '00000001'
-    assert self.uploader.step(TOKEN) == 2 * github_uploader.IDLE_WAIT and self.status() == "GitHub refused a file"
-    assert self.uploader.step(TOKEN) == github_uploader.GAP and self.on_github() == ['2 rlog.zst']
-    waits = [self.uploader.step(TOKEN) for _ in range(github_uploader.ATTEMPTS)]
+    assert self.uploader.step(github_login.load()) == 2 * github_uploader.IDLE_WAIT and self.status() == "GitHub refused a file"
+    assert self.uploader.step(github_login.load()) == github_uploader.GAP and self.on_github() == ['2 rlog.zst']
+    waits = [self.uploader.step(github_login.load()) for _ in range(github_uploader.ATTEMPTS)]
     assert waits == [30.0, 60.0, 120.0, 240.0, 480.0, 900.0, 900.0, 900.0, 900.0, 900.0]
     assert self.status() == "1 files failed"
     self.github.refuse = '\0'
@@ -241,26 +264,40 @@ class TestGithubUploader(OpenpilotTestCase):
     f = self.segment(1, ['rlog.zst']) / 'rlog.zst'
     with mock.patch.object(github_uploader, 'waiting', return_value=[str(f)]):
       f.unlink()
-      assert self.uploader.step(TOKEN) == 0.0
+      assert self.uploader.step(github_login.load()) == 0.0
 
   def test_waits_as_long_as_github_asks(self):
     self.segment(1)
     self.github.limited = True
-    assert self.uploader.step(TOKEN) == 120
+    assert self.uploader.step(github_login.load()) == 120
     assert self.status() == "GitHub asked to wait"
 
-  def test_says_what_is_wrong_with_the_token(self):
-    self.segment(1)
-    self.uploader.step('')
-    assert self.status() == "No token" and not self.github.requests
-    self.uploader.step('github_pat_old')
-    assert self.status() == "GitHub refused the token"
+  def test_gets_a_new_token_when_the_old_one_expired(self):
+    self.segment(1, ['rlog.zst'])
+    self.github.token = 'ghu_other'
+    self.run_until_idle()
+    assert self.on_github() == ['1 rlog.zst']
+    assert github_login.load() == LOGIN | {'token': 'ghu_other1', 'refresh_token': 'ghr_11'}
+
+  def test_signs_out_when_the_login_lapsed(self):
+    self.segment(1, ['rlog.zst'])
+    self.uploader.step({})
+    assert self.status() == "Not signed in" and not self.github.requests
+    self.github.token = self.github.refresh_token = 'other'
+    self.uploader.step(LOGIN)
+    assert self.status() == "Sign in to GitHub again" and github_login.load() == {}
+
+  def test_follows_a_renamed_repository(self):
+    self.segment(1, ['rlog.zst'])
+    self.github.name = 'me/drives'
+    self.run_until_idle()
+    assert self.on_github() == ['1 rlog.zst']
 
   def test_slows_down_while_driving(self):
     f = self.segment(1, ['rlog.zst']) / 'rlog.zst'
     f.write_bytes(bytes(1_000_000))
     now = [0.0]
-    self.uploader.token = TOKEN
+    self.uploader.login = LOGIN
     clock = SimpleNamespace(monotonic=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))
     with mock.patch.object(github_uploader, 'time', clock):
       for offroad in (True, False):
@@ -271,20 +308,6 @@ class TestGithubUploader(OpenpilotTestCase):
           while body.read(16384):
             pass
         assert abs(now[0] - start - (0 if offroad else 0.5)) < 0.05
-
-  def test_token_file(self):
-    github_uploader.remove_token()
-    assert github_uploader.read_token() == ''
-    for bad in ('', 'ghp_classic', 'github_pat_a b', 'github_pat_a\nX: y'):
-      with self.assertRaises(ValueError):
-        github_uploader.save_token(bad)
-    assert not self.token.exists()
-    self.token.touch(0o644)
-    github_uploader.save_token(f' {TOKEN}\n')
-    assert github_uploader.read_token() == TOKEN and stat.S_IMODE(self.token.stat().st_mode) == 0o600
-    github_uploader.remove_token()
-    github_uploader.remove_token()
-    assert github_uploader.read_token() == ''
 
 
 class TestMetered(OpenpilotTestCase):
