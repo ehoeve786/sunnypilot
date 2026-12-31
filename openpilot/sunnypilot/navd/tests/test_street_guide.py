@@ -222,6 +222,22 @@ class TestStreetGuide(OpenpilotTestCase):
     self.assertEqual(self.usual(city), ['through'])
     self.assertEqual(self.usual(city, 1.2, 2.5), ['left;right'])
 
+  def test_one_lane_where_the_street_goes_on_around_the_corner(self):
+    city = City([way(1, 'Main Street', [(0, 0), (0, 1)], lanes='2'), way(2, 'Cross Street', [(-1, 1), (0, 1), (0.15, 1), (1, 1)]),
+                 way(3, 'Main Street', [(0.15, 1), (0.15, 2)])])
+    self.assertEqual(self.usual(city), ['left;right'])
+
+  def test_one_lane_at_a_dead_end(self):
+    self.assertEqual(self.usual(City([way(1, 'Main Street', [(0, 0), (0, 1)], lanes='2')])), ['through'])
+
+  def test_one_lane_ahead_of_a_wider_street(self):
+    main = {'lanes:forward': '2', 'turn:lanes:forward': 'left|right'}
+    city = City([way(1, 'Main Street', [(0, 0), (0, 0.95)], **main), way(2, 'Main Street', [(0, 0.95), (0, 1), (0, 3)], lanes='2'),
+                 way(3, 'Cross Street', [(-1, 1), (0, 1), (1, 1)]), sign(9, 'traffic_signals', 0, 1)])
+    last = self.drive((0, 0.2), (0, 0.9), city=city)[-1]
+    assert last is not None
+    self.assertEqual(last.lanes, ['left', 'right'])
+
   def test_turn_from_one_lane(self):
     for lanes, shown in (('2', ('Cross Street', RIGHT, {0})), ('4', ('', STRAIGHT, set()))):  # the lanes until there matter more
       with self.subTest(lanes):

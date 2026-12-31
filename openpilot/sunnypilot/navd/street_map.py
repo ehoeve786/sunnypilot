@@ -81,7 +81,7 @@ class StreetMap:
     self.usable[1::2] = ~oneway
     side_streets = ~oneway & np.isin(data['road'], SIDE_STREETS)
     for lanes in (data['lanes_forward'], data['lanes_backward']):
-      lanes[side_streets & (lanes == 0)] = 1  # bigger streets and one-way ones without a number often have more
+      lanes[side_streets & (lanes == 0)] = 1  # also for an odd number in all. Bigger and one-way streets often have more
     self.road, self.name, self.limit = (compact(data[key]) for key in ('road', 'name', 'limit'))
     self.lanes, self._turns, self.signs = (compact(data[f'{key}_forward'], data[f'{key}_backward']) for key in ('lanes', 'turns', 'signs'))
     self.start, self.end = compact(start, end), compact(end, start)

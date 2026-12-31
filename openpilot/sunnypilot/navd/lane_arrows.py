@@ -1,6 +1,6 @@
 """What the lanes at a junction are for, in OpenStreetMap's turn:lanes values."""
 LEFT, STRAIGHT, RIGHT = -1, 0, 1
-SIDE = {LEFT: 'left', RIGHT: 'right'}
+SIDE = {LEFT: 'left', STRAIGHT: 'through', RIGHT: 'right'}
 BUS = 'bus'  # a lane that isn't for cars
 UNKNOWN = '?'  # the map only has the number of lanes
 
