@@ -32,6 +32,7 @@ TURN_TIME = 18.0  # s
 NEXT_TURN_DISTANCE = 200.0  # m from one turn to the next that matters for the lane
 JUNCTION_LENGTH = 40.0  # m, streets this short are inside of a junction
 SHORT_APPROACH = 25.0  # m, the lanes are often only given for the street before it
+ARROWS = {LEFT: 'left', STRAIGHT: 'through', RIGHT: 'right'}
 MIN_TURN, MIN_FIRST_TURN = 40.0, 12.0  # deg, in all and where it starts
 CERTAIN_TIME = 15.0  # s that any other way takes longer
 
@@ -274,6 +275,8 @@ class StreetGuide:
     """What the lanes at the end of a street most likely are for, UNKNOWN where it can't be told."""
     count = self.map.lanes[street]
     ways = self._ways_on(street)
+    if count == 1 and ways:
+      return [';'.join(ARROWS[side] for side in sorted(ways))]
     if STRAIGHT not in ways:
       return [UNKNOWN] * count
     arrows = ['through'] * count
@@ -288,13 +291,15 @@ class StreetGuide:
     count = self.map.lanes[street]
     arrows = ['through'] * count
     distance = -along
-    for edge in self._straight_on(street, ARROWS_DISTANCE):
+    path = self._straight_on(street, ARROWS_DISTANCE)
+    for edge in path:
       distance += self.map.length[edge]
       if distance >= ARROWS_DISTANCE:
         return self._without_buses(street, arrows)
-      if count and self.map.is_oneway(street) and self.map.signs[edge] & (LIGHT | STOP):
+      if count > 1 and self.map.is_oneway(street) and self.map.signs[edge] & (LIGHT | STOP):
         arrows[0] = arrows[-1] = UNKNOWN
-    return [UNKNOWN] * count
+    # a single lane goes every way at the end of the street
+    return self._usual_arrows(path[-1]) if count == self.map.lanes[path[-1]] == 1 else [UNKNOWN] * count
 
   def _without_buses(self, street: int, arrows: list[str]) -> list[str]:
     buses = self.map.bus_lanes(street)
@@ -389,7 +394,7 @@ class StreetGuide:
           if result is None or result.usual or all(goes(lane, STRAIGHT) for lane in result.lanes):
             continue  # the lanes for the turn matter more
           result.next_turn = turn.side
-        elif result is None and self.map.lanes[edge] < 2:
+        elif result is None and not self.map.lanes[edge]:
           continue
         if result is not None and on_route and before_turn and self._is_certain(path, i + 1):
           result.target = lanes_to(result.lanes, STRAIGHT)
@@ -402,7 +407,7 @@ class StreetGuide:
     lanes = self._lanes(path, i)
     count = len(lanes) or self.map.lanes[edge]
     crossing = self._crossing(edge)
-    if count < 2 or (lanes and not lanes_to(lanes, STRAIGHT)) or not (crossing or self.map.signs[edge] & LIGHT):
+    if not count or (lanes and not lanes_to(lanes, STRAIGHT)) or not (crossing or self.map.signs[edge] & LIGHT):
       return None
     far = distance > ARROWS_DISTANCE
     if (far or not lanes) and any(self.map.lanes[e] != count or self.map.turns(e) not in ([], lanes) for e in path[:i + 1]):
@@ -424,12 +429,12 @@ class StreetGuide:
     usual = []
     if not lanes:
       count = self.map.lanes[edge]
-      if count == 1 or (count == 0 and self.map.rank(edge) > SECONDARY):
-        return None  # just one lane to turn from
+      if not count and self.map.rank(edge) > SECONDARY:
+        return None  # most likely just one lane to turn from
       lanes = [UNKNOWN] * count
       usual = self._usual_arrows(edge)
-    elif len(lanes) == 1:
-      return None
+    if len(lanes) == 1 and self.map.lanes[path[0]] > 1:
+      return None  # the lanes until there still matter
     if not target:
       outward = range(len(lanes)) if turn.side == LEFT else range(len(lanes) - 1, -1, -1)
       target = set([i for i in outward if lanes[i] != BUS][:1])

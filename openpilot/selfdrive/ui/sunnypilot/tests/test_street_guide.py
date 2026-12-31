@@ -28,6 +28,7 @@ class TestStreetGuideRenderer(OpenpilotTestCase):
       (guide(LEFT, ['left', 'left;through', ''], [0, 1]), "2 left lanes"),
       (guide(RIGHT, ['', 'right', BUS], [1]), "Use the green lanes"),
       (guide(RIGHT, ['right', 'right'], [0, 1]), "Any lane"),
+      (guide(RIGHT, [UNKNOWN], [0]), "One lane"),
       (guide(RIGHT, ['', 'right'], [1], then=LEFT), "Right lane, then left"),
     ):
       with self.subTest(text):
@@ -49,7 +50,7 @@ class TestStreetGuideRenderer(OpenpilotTestCase):
   def test_here_text(self):
     for lanes, then, text in (
       ([UNKNOWN] * 3, STRAIGHT, ""),
-      ([UNKNOWN], STRAIGHT, "One lane"),
+      ([UNKNOWN], STRAIGHT, ""),
       ([], STRAIGHT, "Lanes not on the map"),
       ([UNKNOWN], LEFT, "Left turn in 120 m"),
     ):

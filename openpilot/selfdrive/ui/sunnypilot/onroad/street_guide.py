@@ -59,7 +59,7 @@ def turn_text(guide) -> str:
   targets = set(guide.targetLanes)
   side = side_of(targets, len(guide.lanes)) if targets else guide.turn
   if targets and len(targets) == len(guide.lanes):
-    text = tr("Any lane")
+    text = tr("Any lane") if len(targets) > 1 else tr("One lane")
   elif side is None:
     text = tr("Use the green lanes")
   elif len(targets) > 1:
@@ -96,9 +96,7 @@ def here_text(guide, is_metric: bool) -> str:
     return ""
   if guide.nextTurn != STRAIGHT:
     return (tr("Left turn in {}") if guide.nextTurn == LEFT else tr("Right turn in {}")).format(format_distance(guide.distance, is_metric))
-  if not guide.lanes:
-    return tr("Lanes not on the map")
-  return tr("One lane") if len(guide.lanes) == 1 else ""
+  return "" if guide.lanes else tr("Lanes not on the map")
 
 
 def draw_arrow(x: float, y: float, lane: str, color: rl.Color):
@@ -141,7 +139,7 @@ class StreetGuideRenderer(Widget):
     if not self._is_shown():
       return
     guide = ui_state.sm["streetGuideSP"]
-    lanes = list(guide.lanes) if len(guide.lanes) > 1 else []
+    lanes = list(guide.lanes)
     turning = guide.turn != STRAIGHT
     color = COLORS.WHITE if turning else COLORS.GREY
     if guide.here:

@@ -20,6 +20,7 @@ ROADS = ('motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified'
 RANK = tuple(ROADS.index(road.removesuffix('_link')) for road in ROADS)  # lower is a bigger road
 SECONDARY = ROADS.index('secondary')
 SLIP_LANES, MAX_SLIP_LANE = ('primary_link', 'secondary_link', 'tertiary_link'), 150.0  # m
+SIDE_STREETS = tuple(ROADS.index(road) for road in ('unclassified', 'residential', 'living_street'))
 SPEED = (90, 55, 38, 36, 32, 23, 18, 8, 50, 40, 30, 30, 25)  # km/h per road, with the usual traffic
 LIGHT, STOP = 1, 2  # what stands at the end of a road
 LEFT_BUS, RIGHT_BUS = 4, 8  # the outer lane is for buses, at least for some hours
@@ -78,6 +79,9 @@ class StreetMap:
     oneway = data['oneway'].astype(bool)
     self.usable = np.ones(2 * roads, dtype=bool)
     self.usable[1::2] = ~oneway
+    side_streets = ~oneway & np.isin(data['road'], SIDE_STREETS)
+    for lanes in (data['lanes_forward'], data['lanes_backward']):
+      lanes[side_streets & (lanes == 0)] = 1  # bigger streets and one-way ones without a number often have more
     self.road, self.name, self.limit = (compact(data[key]) for key in ('road', 'name', 'limit'))
     self.lanes, self._turns, self.signs = (compact(data[f'{key}_forward'], data[f'{key}_backward']) for key in ('lanes', 'turns', 'signs'))
     self.start, self.end = compact(start, end), compact(end, start)
