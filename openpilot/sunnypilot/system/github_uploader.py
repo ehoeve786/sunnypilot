@@ -38,7 +38,7 @@ SENT_ATTR = 'user.github.upload'
 
 MAX_ASSETS = 1000  # GitHub's limit per release
 PAGE = 100
-ATTEMPTS = 10  # to send a file, until the next restart
+ATTEMPTS = 10  # to send a file, before a break
 DRIVING_RATE = 2e6  # bytes/s
 CHECK_PERIOD = 5.0  # s between looks at the network during an upload
 IDLE_WAIT = 15.0
@@ -48,7 +48,7 @@ MAX_LINK_WAIT = 120.0
 
 
 class Interrupted(Exception):
-  """The network the file was going over isn't allowed any more."""
+  """The file may not go on: the network changed, or the token."""
 
 
 class GithubError(Exception):
@@ -116,7 +116,7 @@ def metered(device_state):
 
 
 class Body:
-  """A file as a request's body. Hashes what is sent, slows down while driving, and stops when the network isn't allowed any more."""
+  """A file as a request's body. Hashes what is sent, slows down while driving, and stops when it may not go on."""
   def __init__(self, f, uploader):
     self.f = f
     self.size = os.fstat(f.fileno()).st_size
@@ -131,7 +131,7 @@ class Body:
   def read(self, size=-1):
     now = time.monotonic()
     if now >= self.next_check:
-      if not self.uploader.network_allowed():
+      if not self.uploader.network_allowed() or read_token() != self.uploader.token:
         raise Interrupted
       self.driving = not self.uploader.params.get_bool("IsOffroad")
       self.next_check = now + CHECK_PERIOD
@@ -154,6 +154,7 @@ class Uploader:
     self.assets = {}  # name: (id, digest)
     self.failures = 0
     self.attempts = Counter()
+    self.token = ''
     self.status = None
 
   def show(self, status):
@@ -176,7 +177,7 @@ class Uploader:
     if r.status_code == 401:
       raise GithubError("GitHub refused the token")
     if r.status_code in (403, 429):
-      if 'rate limit' in r.text.lower():
+      if r.status_code == 429 or 'Retry-After' in r.headers or 'rate limit' in r.text.lower():
         raise GithubError("GitHub asked to wait", wait=float(r.headers.get('Retry-After', 60)))
       raise GithubError("The token isn't allowed to upload")
     if r.status_code == 404:
@@ -246,8 +247,12 @@ class Uploader:
       return IDLE_WAIT
     unsent = waiting(self.params)
     files = [f for f in unsent if self.attempts[f] < ATTEMPTS]
+    if unsent and not files:
+      self.show(f"{len(unsent)} files failed")
+      self.attempts.clear()
+      return MAX_WAIT
     if not files:
-      self.show(f"{len(unsent)} files failed" if unsent else "Up to date")
+      self.show("Up to date")
       return IDLE_WAIT
     if not self.network_allowed():
       self.failures = 0
@@ -255,6 +260,7 @@ class Uploader:
       return IDLE_WAIT
 
     self.show(f"{len(files)} files to go")
+    self.token = token
     self.session.headers['Authorization'] = f'Bearer {token}'
     try:
       self.upload(min(files, key=lambda f: self.attempts[f]))  # one that keeps failing doesn't hold up the rest
@@ -267,6 +273,8 @@ class Uploader:
     except GithubError as e:
       self.show(str(e))
       return max(e.wait, self.backoff(MAX_WAIT))
+    except FileNotFoundError:  # the deleter was first
+      return 0.0
     self.failures = 0
     return GAP
 

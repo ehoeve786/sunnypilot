@@ -192,6 +192,13 @@ class TestGithubUploader(OpenpilotTestCase):
     self.run_until_idle()
     assert self.on_github() == ['1 rlog.zst'] and len(self.github.assets) == 1
 
+  def test_stops_when_the_token_is_removed_halfway(self):
+    self.segment(1, ['rlog.zst'])
+    self.metered.side_effect = lambda device_state: github_uploader.remove_token()
+    self.params.put_bool("GithubUploadMetered", False, block=True)
+    self.uploader.step(TOKEN)
+    assert not self.on_github()
+
   def test_goes_on_after_a_dropped_link(self):
     self.segment(1, ['rlog.zst'])
     for how in ('cut_off', 'lose_reply'):
@@ -224,8 +231,17 @@ class TestGithubUploader(OpenpilotTestCase):
     assert self.uploader.step(TOKEN) == 2 * github_uploader.IDLE_WAIT and self.status() == "GitHub refused a file"
     assert self.uploader.step(TOKEN) == github_uploader.GAP and self.on_github() == ['2 rlog.zst']
     waits = [self.uploader.step(TOKEN) for _ in range(github_uploader.ATTEMPTS)]
-    assert waits == [30.0, 60.0, 120.0, 240.0, 480.0, 900.0, 900.0, 900.0, 900.0, github_uploader.IDLE_WAIT]
+    assert waits == [30.0, 60.0, 120.0, 240.0, 480.0, 900.0, 900.0, 900.0, 900.0, 900.0]
     assert self.status() == "1 files failed"
+    self.github.refuse = '\0'
+    self.run_until_idle()
+    assert self.on_github() == ['2 rlog.zst', '1 rlog.zst']
+
+  def test_a_file_deleted_on_the_way(self):
+    f = self.segment(1, ['rlog.zst']) / 'rlog.zst'
+    with mock.patch.object(github_uploader, 'waiting', return_value=[str(f)]):
+      f.unlink()
+      assert self.uploader.step(TOKEN) == 0.0
 
   def test_waits_as_long_as_github_asks(self):
     self.segment(1)
@@ -244,6 +260,7 @@ class TestGithubUploader(OpenpilotTestCase):
     f = self.segment(1, ['rlog.zst']) / 'rlog.zst'
     f.write_bytes(bytes(1_000_000))
     now = [0.0]
+    self.uploader.token = TOKEN
     clock = SimpleNamespace(monotonic=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))
     with mock.patch.object(github_uploader, 'time', clock):
       for offroad in (True, False):

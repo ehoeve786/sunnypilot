@@ -147,8 +147,9 @@ class DeveloperLayoutSP(DeveloperLayout):
       self.prebuilt_toggle.set_description(tr("Quickboot mode requires updates to be disabled.<br>Enable 'Disable Updates' in the Software panel first."))
 
     github_uploads = ui_state.params.get_bool("GithubUploads")
-    for item in (self.github_token_btn, self.github_video_buttons, self.github_metered_toggle):
-      item.set_visible(github_uploads)
+    self.github_token_btn.set_visible(github_uploads or bool(github_uploader.read_token()))
+    self.github_video_buttons.set_visible(github_uploads)
+    self.github_metered_toggle.set_visible(github_uploads)
 
     self.enable_copyparty_toggle.set_visible(show_advanced)
     self.enable_github_runner_toggle.set_visible(show_advanced and not self._is_release_branch)
