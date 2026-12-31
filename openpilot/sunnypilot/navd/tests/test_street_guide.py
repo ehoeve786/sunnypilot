@@ -323,6 +323,14 @@ class TestLaneFinder(OpenpilotTestCase):
     left, right = Lanes(('', '', 'right'), 2, True).beside
     self.assertEqual((left.tolist(), right.tolist()), ([0, 1, 2], [1, 0, 0]))
 
+  def test_turn_bays_on_both_sides(self):
+    lanes = Lanes(('left', '', '', 'right'), 2, True)
+    left, right = lanes.beside
+    self.assertEqual((left.tolist(), right.tolist()), ([0, 0, 1, 2], [2, 1, 0, 0]))
+    self.assertEqual(lanes.origin.tolist(), [0, 0, 1, 1])
+    self.assertEqual(self.find(lanes, look(0, 1), RIGHT_ONLY).lane, 1)
+    self.assertEqual(self.find(lanes, look(1, 0), LEFT_ONLY).lane, 2)
+
   def test_carries_over(self):
     two = Lanes((UNKNOWN,) * 2, 2, True)
     for lane, before, after, crossed, expected_lane in (

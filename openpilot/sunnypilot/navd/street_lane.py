@@ -63,13 +63,14 @@ class Lanes:
 
   @property
   def beside(self) -> tuple[np.ndarray, np.ndarray]:
-    """How many lanes are left and right of each one here. The extra ones at the junction open on the left, unless only the right one turns."""
+    """How many lanes are left and right of each one here. The extra ones at the junction open on the side that turns, on both when both do."""
     count = len(self.at_junction)
     extra = max(count - self.here, 0) if self.here else 0
-    opens_right = self.at_junction[-1] == 'right' and not self.at_junction[0].startswith('left')
+    on_right = 0
+    if self.at_junction[-1] == 'right':
+      on_right = extra // 2 if self.at_junction[0].startswith('left') else extra
     lane = np.arange(count)
-    left, right = lane - (0 if opens_right else extra), count - 1 - lane - (extra if opens_right else 0)
-    return left.clip(0), right.clip(0)
+    return (lane - (extra - on_right)).clip(0), (lane[::-1] - on_right).clip(0)
 
   @property
   def origin(self) -> np.ndarray:
