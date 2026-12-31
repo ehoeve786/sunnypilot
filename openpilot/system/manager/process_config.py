@@ -77,6 +77,9 @@ def use_copyparty(started, params, CP: car.CarParams) -> bool:
 def canlens_bridge(started: bool, params: Params, CP: car.CarParams) -> bool:
   return params.get_bool("CanLensBridge")
 
+def highway_lane_guide(started: bool, params: Params, CP: car.CarParams) -> bool:
+  return started and params.get_bool("HighwayLaneGuide")
+
 def github_uploads(started: bool, params: Params, CP: car.CarParams) -> bool:
   return params.get_bool("GithubUploads")
 
@@ -207,6 +210,8 @@ procs += [
   PythonProcess("github_uploader", "openpilot.sunnypilot.system.github_uploader", and_(uploader_ready, github_uploads), enabled=COMMA_HARDWARE),
 
   PythonProcess("gps_fuser", "openpilot.sunnypilot.selfdrive.locationd.gps_fuser", only_onroad),
+
+  PythonProcess("highway_guided", "openpilot.sunnypilot.navd.highway_guided", highway_lane_guide),
 
   PythonProcess("bluetooth_manager", "openpilot.sunnypilot.system.ble.bluetooth_manager", bluetooth_ready, enabled=not PC),
 ]

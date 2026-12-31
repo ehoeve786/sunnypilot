@@ -33,6 +33,13 @@ sections:
       downloaded to fetch the road name.
     visibility:
     - $ref: '#/macros/hide_on_mici'
+  - key: HighwayLaneGuide
+    widget: toggle
+    title: Highway Lane Guide (Beta)
+    description: Shows your lane, the next exit and the lanes that lead to it on highways around Vancouver. With a destination
+      set, it shows which lanes to be in for your exit. It never steers or changes lanes. Map data from OpenStreetMap contributors.
+    visibility:
+    - $ref: '#/macros/hide_on_mici'
   - key: StandstillTimer
     widget: toggle
     title: Standstill Timer
