@@ -17,6 +17,9 @@ BLOCKED_PARAMS = {
   "DoReboot",  # manager exits at once, even onroad
   "DoShutdown",
   "DoUninstall",
+  "GithubUploadMetered",  # Spends mobile data
+  "GithubUploads",  # Sends drives off the device
+  "GithubUploadVideo",
   "GithubUsername",  # Could grant SSH access
   "GithubSshKeys",   # Direct SSH key injection
   "HasAcceptedTerms",

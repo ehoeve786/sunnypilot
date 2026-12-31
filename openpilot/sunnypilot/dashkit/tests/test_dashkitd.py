@@ -244,6 +244,22 @@ class TestDashKitCleanup(OpenpilotTestCase):
     self.clean()
     assert not old.exists() and unset_clock.exists() and all(f.exists() for f in recent)
 
+  def test_video_on_its_way_to_github_stays_until_space_runs_short(self):
+    video = [self.segment(n, self.now - 2 * 86400) for n in range(1, 6)]
+    for f in video:
+      f.write_bytes(b'x')
+      os.utime(f, (self.now - 2 * 86400, self.now - 2 * 86400))
+    self.enterContext(mock.patch.object(xattr_cache, '_getxattr',
+                                        lambda path, name: b'1' if (path, name) == (str(video[1]), 'user.github.upload') else None))
+    params = Params()
+    params.put_bool("GithubUploads", True, block=True)
+    params.put("GithubUploadVideo", 2, block=True)
+    self.clean()
+    assert video[0].exists() and not video[1].exists()
+    with mock.patch.object(dashkitd, 'LOW_FREE', 1.0):
+      self.clean()
+    assert not video[0].exists()
+
   def test_a_bookmark_made_after_a_pass_counts(self):
     video = [self.segment(n, self.now - 3600) for n in range(1, 6)]
     self.clean()
