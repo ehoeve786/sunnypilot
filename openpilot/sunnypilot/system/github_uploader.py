@@ -20,6 +20,7 @@ from openpilot.common.hardware.hw import Paths
 from openpilot.common.params import Params
 from openpilot.common.realtime import set_core_affinity
 from openpilot.common.swaglog import cloudlog
+from openpilot.common.utils import atomic_write
 from openpilot.sunnypilot.system.wifi_watchdog import call
 from openpilot.system.loggerd.uploader import listdir_by_creation
 from openpilot.system.loggerd.xattr_cache import getxattr, setxattr
@@ -74,8 +75,7 @@ def save_token(token):
   if not TOKEN_FORM.fullmatch(token):
     raise ValueError("That isn't a fine-grained GitHub token. Those start with github_pat_.")
   os.makedirs(os.path.dirname(TOKEN), exist_ok=True)
-  remove_token()
-  with open(os.open(TOKEN, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as f:
+  with atomic_write(TOKEN, overwrite=True) as f:  # only its owner can read it
     f.write(token)
 
 
@@ -90,17 +90,20 @@ def waiting(params):
   """The finished files that aren't on GitHub yet: rlogs before video, oldest first."""
   if not params.get_bool("GithubUploads"):
     return []
-  segments = [os.path.join(Paths.log_root(), d) for d in listdir_by_creation(Paths.log_root())]
-  files = []
-  for name in ('rlog.zst', *VIDEO[params.get("GithubUploadVideo", return_default=True)]):
-    for segment in segments:
-      path = os.path.join(segment, name)
-      try:
-        if getxattr(path, SENT_ATTR) is None and os.path.getsize(path) and not any(n.endswith('.lock') for n in os.listdir(segment)):
-          files.append(path)
-      except OSError:  # not recorded, or deleted
-        pass
-  return files
+  wanted = {name: [] for name in ('rlog.zst', *VIDEO[params.get("GithubUploadVideo", return_default=True)])}
+  for segment in listdir_by_creation(Paths.log_root()):
+    segment = os.path.join(Paths.log_root(), segment)
+    try:
+      names = os.listdir(segment)
+      if any(name.endswith('.lock') for name in names):
+        continue
+      for name in wanted.keys() & names:
+        path = os.path.join(segment, name)
+        if getxattr(path, SENT_ATTR) is None and os.path.getsize(path):
+          wanted[name].append(path)
+    except OSError:  # just deleted
+      pass
+  return [path for paths in wanted.values() for path in paths]
 
 
 def metered(device_state):
@@ -122,7 +125,7 @@ class Body:
     self.size = os.fstat(f.fileno()).st_size
     self.uploader = uploader
     self.sha256 = hashlib.sha256()
-    self.next_check = self.free_at = 0.0
+    self.next_check = 0.0
     self.driving = False
 
   def __len__(self):
@@ -138,8 +141,7 @@ class Body:
     data = self.f.read(size)
     self.sha256.update(data)
     if self.driving:
-      time.sleep(max(self.free_at - now, 0.0))
-      self.free_at = max(self.free_at, now) + len(data) / DRIVING_RATE
+      time.sleep(len(data) / DRIVING_RATE)
     return data
 
 
@@ -152,7 +154,7 @@ class Uploader:
     self.day = None  # whose release is loaded
     self.release = 0
     self.room = 0
-    self.assets = {}
+    self.assets = {}  # name: (id, digest)
     self.failures = 0
     self.refused = Counter()
     self.status = None
@@ -186,7 +188,6 @@ class Uploader:
 
   def load_release(self, day):
     """Finds or makes the release with room for this day's files, and what is on GitHub already."""
-    self.day = None
     self.assets = {}
     for suffix in ('', *(f'-{c}' for c in 'bcdefghijklmnopqrstuvwxyz')):
       tag = f'drives-{day}{suffix}'
@@ -201,10 +202,9 @@ class Uploader:
         assets += found
         if len(found) < PAGE:
           break
-      self.assets |= {a['name']: a for a in assets}
+      self.assets |= {a['name']: (a['id'], a['digest']) for a in assets}
       self.room = MAX_ASSETS - len(assets)
       if self.room > 0:
-        self.day = day
         return
     raise GithubError(f"The releases of {day} are full")
 
@@ -214,21 +214,16 @@ class Uploader:
 
     with open(path, 'rb') as f:
       day = datetime.fromtimestamp(os.fstat(f.fileno()).st_mtime, UTC).strftime('%Y-%m-%d')
-      if day != self.day or self.room <= 0:
+      loaded, self.day = self.day, None  # after a failure, look again at what is on GitHub
+      if day != loaded or self.room <= 0:
         self.load_release(day)
 
       name = f'{os.path.basename(os.path.dirname(path))}--{os.path.basename(path)}'
-      asset = self.assets.get(name)
-      if asset is not None:
-        # sent before, but the reply got lost, or cut off halfway
-        if asset['digest'] != f"sha256:{hashlib.file_digest(f, 'sha256').hexdigest()}":
-          self.request('DELETE', f"{API}/releases/assets/{asset['id']}", ok=(204, 404))
-          del self.assets[name]
-          asset = None
+      asset, digest = self.assets.get(name, (None, None))
+      if asset is None or digest != f"sha256:{hashlib.file_digest(f, 'sha256').hexdigest()}":
+        if asset is not None:  # cut off halfway
+          self.request('DELETE', f'{API}/releases/assets/{asset}', ok=(204, 404))
           f.seek(0)
-
-      if asset is None:
-        self.day = None  # after a failure, look again at what is on GitHub
         body = Body(f, self)
         r = self.request('POST', f'{UPLOADS}/releases/{self.release}/assets', ok=(201, 400, 422), params={'name': name}, data=body,
                          headers={'Content-Type': 'application/octet-stream'})
@@ -237,8 +232,8 @@ class Uploader:
           raise FileRefused("GitHub refused a file")
         if r.json()['digest'] != f'sha256:{body.sha256.hexdigest()}':
           raise GithubError("A file arrived damaged")
-        self.day = day
         self.room -= 1
+      self.day = day
 
     setxattr(path, SENT_ATTR, b'1')
 

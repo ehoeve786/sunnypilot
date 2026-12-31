@@ -5,8 +5,8 @@
 #  - from the DashKit: its chassis bus as candump lines to TCP 62401 clients (CanPilot shows it as can3), and the chassis
 #    frames card uses (DAS_lanes, DAS_carLog, ...) as "F,<id>,<hex>" lines into the FIFO FRAMES
 #  - DashKit firmware installs from CANLens on TCP 62402, token-checked and only while offroad, see ota()
-#  - every 10 min: delete camera video (keeping rlogs/qlogs and bookmarks) that is over a day old while parked, unless it
-#    still has to go to GitHub, and the oldest of the rest, driving too, until LOW_FREE of the log drive is free
+#  - every 10 min: delete camera video (keeping rlogs/qlogs and bookmarks) that is over a day old while parked, and the
+#    oldest of the rest, driving too, until LOW_FREE of the log drive is free. What still has to go to GitHub stays longest
 import contextlib
 import ctypes
 import gc
@@ -420,7 +420,8 @@ def clean_video(onroad):
     except OSError:
       pass
   files.sort()
-  for t, size, f in files[:-3]:  # oldest first; not the segment being written
+  # what GitHub still has to get last, then oldest first; not the segment being written
+  for t, size, f in sorted(files[:-3], key=lambda file: file[2] in waiting):
     if short <= 0 and (f in waiting or not first < t < last):
       continue
     try:

@@ -22,8 +22,17 @@ DAY = 1798675200  # 2026-12-31
 NetworkType = github_uploader.NetworkType
 
 
-class FakeGithub(BaseHTTPRequestHandler):
-  def log_message(self, *args):
+class FakeGithub(ThreadingHTTPServer):
+  def __init__(self):
+    super().__init__(('127.0.0.1', 0), Handler)
+    self.private = True
+    self.limited = self.cut_off = self.lose_reply = False
+    self.refuse = '\0'  # in a file's name
+    self.requests, self.tags, self.assets = [], [], []
+
+
+class Handler(BaseHTTPRequestHandler):
+  def log_message(self, format, *args):  # noqa: A002
     pass
 
   def answer(self, code, body=None, headers=()):
@@ -36,6 +45,7 @@ class FakeGithub(BaseHTTPRequestHandler):
 
   def handle_any(self):
     s = self.server
+    assert isinstance(s, FakeGithub)
     url = urlsplit(self.path)
     query = {k: v[0] for k, v in parse_qs(url.query).items()}
     s.requests.append((self.command, url.path))
@@ -55,7 +65,7 @@ class FakeGithub(BaseHTTPRequestHandler):
       s.assets = [a for a in s.assets if a['id'] != int(url.path.rsplit('/', 1)[1])]
       return self.answer(204)
 
-    release = int(re.fullmatch(r'/repo/releases/(\d+)/assets', url.path)[1])
+    release = int(url.path.split('/')[3])
     here = [a for a in s.assets if a['release'] == release]
     if self.command == 'GET':
       n, page = int(query['per_page']), int(query['page'])
@@ -82,9 +92,7 @@ class TestGithubUploader(OpenpilotTestCase):
     self.logs = self.root / 'logs'
     self.logs.mkdir()
 
-    self.github = ThreadingHTTPServer(('127.0.0.1', 0), FakeGithub)
-    self.github.private, self.github.limited, self.github.cut_off, self.github.lose_reply, self.github.refuse = True, False, False, False, '\0'
-    self.github.requests, self.github.tags, self.github.assets = [], [], []
+    self.github = FakeGithub()
     threading.Thread(target=self.github.serve_forever, args=(0.01,), daemon=True).start()
     self.addCleanup(self.github.server_close)
     self.addCleanup(self.github.shutdown)
@@ -122,10 +130,8 @@ class TestGithubUploader(OpenpilotTestCase):
     return d
 
   def run_until_idle(self):
-    waits = []
-    while not waits or waits[-1] < github_uploader.IDLE_WAIT:
-      waits.append(self.uploader.step(TOKEN))
-    return waits[-1]
+    while self.uploader.step(TOKEN) < github_uploader.IDLE_WAIT:
+      pass
 
   def status(self):
     return self.uploader.status
@@ -160,6 +166,7 @@ class TestGithubUploader(OpenpilotTestCase):
   def test_only_over_an_allowed_network(self):
     self.segment(1, ['rlog.zst'])
     self.metered.return_value = True
+    self.params.put_bool("GithubUploadMetered", False, block=True)
     self.run_until_idle()
     assert not self.github.requests and self.status() == "1 files waiting for a network"
     self.params.put_bool("GithubUploadMetered", True, block=True)
@@ -173,6 +180,7 @@ class TestGithubUploader(OpenpilotTestCase):
   def test_stops_when_the_network_changes_halfway(self):
     f = self.segment(1, ['rlog.zst']) / 'rlog.zst'
     f.write_bytes(bytes(5_000_000))
+    self.params.put_bool("GithubUploadMetered", False, block=True)
     with mock.patch.object(github_uploader, 'CHECK_PERIOD', 0.0):
       self.metered.side_effect = [False] * 5 + [True] * 1000
       self.run_until_idle()
@@ -184,12 +192,11 @@ class TestGithubUploader(OpenpilotTestCase):
     assert self.on_github() == ['1 rlog.zst'] and len(self.github.assets) == 1
 
   def test_goes_on_after_a_dropped_link(self):
+    self.segment(1, ['rlog.zst'])
     for how in ('cut_off', 'lose_reply'):
       self.github.assets.clear()
       self.attrs.clear()
       xattr_cache._cached_attributes.clear()
-      if not list(self.logs.iterdir()):
-        self.segment(1, ['rlog.zst'])
       setattr(self.github, how, True)
       assert self.uploader.step(TOKEN) == github_uploader.IDLE_WAIT
       setattr(self.github, how, False)
