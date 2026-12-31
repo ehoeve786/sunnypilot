@@ -252,8 +252,11 @@ class TestHighwayGuide(OpenpilotTestCase):
 
   def test_two_junctions_with_a_left_exit(self):
     def junction(distance, lanes, stay):
-      into = next(e for e in self.map.edges if e.lanes == lanes and len(self.map.branches(e)) == 2 and self.map.lanes_to(e, self.map.main_branch(e)) == stay)
-      return Branch(distance, into, self.map.main_branch(into), [], stay)
+      for into in self.map.edges:
+        main = self.map.main_branch(into)
+        if main is not None and into.lanes == lanes and len(self.map.branches(into)) == 2 and self.map.lanes_to(into, main) == stay:
+          return Branch(distance, into, main, [], stay)
+      self.fail("not on the map")
     left_exit = 5, {1, 2, 3, 4}
     # a lane that joins between the two makes it five again
     for first, second in ((left_exit, (4, {0, 1, 2})), ((5, {0, 1, 2, 3}), left_exit)):
