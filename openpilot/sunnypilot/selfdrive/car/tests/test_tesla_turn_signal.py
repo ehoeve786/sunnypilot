@@ -87,7 +87,7 @@ class TestTeslaTurnSignal(OpenpilotTestCase):
                                 ("accFaulted", True, Status.FAULT), ("invalidLkasSetting", True, Status.FAULT),
                                 ("turn_stalk", None, Status.NO_DATA), ("body_controls_fresh", False, Status.NO_DATA),
                                 ("turn_stalk", 4, Status.BUSY)):
-      self.setup_method()
+      self.car = FakeCar()
       owner = next(o for o in (self.car, self.car.CS, self.car.CS.out) if hasattr(o, name))
       before = getattr(owner, name)
       setattr(owner, name, value)
@@ -99,7 +99,7 @@ class TestTeslaTurnSignal(OpenpilotTestCase):
   def test_cancels_when_leaving_park_or_engaging(self):
     for leave in (lambda c: setattr(c.CS.out, "gearShifter", GearShifter.drive), lambda c: setattr(c, "engaged", True),
                   lambda c: setattr(c.CS, "turn_stalk", None)):
-      self.setup_method()
+      self.car = FakeCar()
       self.car.run(2, LEFT)
       leave(self.car)
       assert self.car.run(2) in (Status.NOT_READY, Status.NO_DATA)
@@ -107,19 +107,19 @@ class TestTeslaTurnSignal(OpenpilotTestCase):
 
   def test_never_touches_a_signal_of_the_driver(self):
     for lamps in ((True, False), (False, True), (True, True)):
-      self.setup_method()
+      self.car = FakeCar()
       self.car.CS.out.leftBlinker, self.car.CS.out.rightBlinker = lamps
       self.car.turn_signal.commands.append(LEFT)
       self.car.turn_signal.update(self.car.CS, False)
       assert self.car.status == Status.BUSY
-    self.setup_method()
+    self.car = FakeCar()
     self.car.lamp = LEFT
     self.car.run(2, CANCEL)
     assert not self.car.sent
 
   def test_the_stalk_wins(self):
     for canceling in (False, True):
-      self.setup_method()
+      self.car = FakeCar()
       self.car.run(2, LEFT)
       if canceling:
         self.car.lamp_works = False
