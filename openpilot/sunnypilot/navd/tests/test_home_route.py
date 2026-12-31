@@ -82,7 +82,8 @@ class TestFile(OpenpilotTestCase):
   def test_bad_files(self):
     good = self.seal("49.25", "-122.875")
     for data, status, now in ((b"", 200, 1010.0), (b"<html>", 200, 1010.0), (good[:-1] + bytes([good[-1] ^ 1]), 200, 1010.0),
-                              (good, 404, 1010.0), (good, 200, 2000.0), (self.seal(), 200, 2000.0), (bytes(5000), 200, 1010.0), (self.seal("91", "0"), 200, 1010.0),
+                              (good, 404, 1010.0),
+                              (good, 200, 2000.0), (self.seal(), 200, 2000.0), (bytes(5000), 200, 1010.0), (self.seal("91", "0"), 200, 1010.0),
                               (self.seal("nan", "0"), 200, 1010.0)):
       with self.assertRaises(ValueError):
         self.read(data, status, now)
@@ -135,9 +136,9 @@ class TestHomeRoute(OpenpilotTestCase):
     route, params = self.make()
     route.on_answer(SFU)
     for _ in range(home_routed.MAX_FAILURES - 1):
-      route.on_failure()
+      route.on_failure(ValueError("status 502"))
     self.assertEqual(params.get("NavDestination"), SFU)
-    route.on_failure()
+    route.on_failure(ValueError("status 502"))
     self.assertIsNone(params.get("NavDestination"))
     self.assertEqual(params.get("HomeRouteStatus"), "offline")
 
@@ -145,14 +146,16 @@ class TestHomeRoute(OpenpilotTestCase):
     route, params = self.make()
     session: Any = FakeSession()
     monkeypatch.setattr(home_routed, "load_link", lambda: None)
-    home_routed.step(route, session)
+    home_routed.step(route, session, True)
     self.assertEqual((params.get("HomeRouteStatus"), session.asked), ("no_link", []))
     monkeypatch.setattr(home_routed, "load_link", lambda: (ADDRESS, KEY))
     session.data = comma_route.seal(KEY, ["49.25", "-122.875"], home_routed.time.time())
-    home_routed.step(route, session)
+    home_routed.step(route, session, True)
     self.assertEqual((params.get("NavDestination"), session.asked), (SFU, [ADDRESS]))
+    home_routed.step(route, session, False)
+    self.assertEqual((params.get("HomeRouteStatus"), params.get("NavDestination"), session.asked), ("idle", None, [ADDRESS]))
     params.put("TeslaRouteStatus", "route")
-    home_routed.step(route, session)
+    home_routed.step(route, session, True)
     self.assertEqual((params.get("HomeRouteStatus"), session.asked), ("standby", [ADDRESS]))
 
   def test_no_address_in_the_log(self, monkeypatch):
@@ -165,5 +168,5 @@ class TestHomeRoute(OpenpilotTestCase):
       raise requests.exceptions.InvalidURL(ADDRESS)
     session: Any = FakeSession()
     session.get = fail
-    home_routed.step(route, session)
+    home_routed.step(route, session, True)
     self.assertEqual(lines, ["home route: InvalidURL"])

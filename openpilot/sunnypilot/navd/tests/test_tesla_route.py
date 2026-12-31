@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from openpilot.common.test import OpenpilotTestCase
-from openpilot.sunnypilot.navd.tesla import protocol, tesla_routed
+from openpilot.sunnypilot.navd.tesla import can_reader, protocol, tesla_routed
 from openpilot.sunnypilot.navd.tesla.link import CarLink, RX_UUID, TX_UUID
 from openpilot.sunnypilot.navd.tesla.protocol import (AnswerTooLong, Car, CarError, Message, NotPaired, Reassembler, Session,
                                                       field, fixed32, local_name, metadata, pair_request, pair_result, public_bytes, to_chunks)
@@ -374,14 +374,14 @@ class TestCanReader(OpenpilotTestCase):
   def make(self, monkeypatch, *messages):
     """Each message is (address, bus, data)."""
     inbox = [SimpleNamespace(can=[SimpleNamespace(address=address, src=src, dat=data)]) for address, src, data in messages]
-    monkeypatch.setattr(tesla_routed.messaging, "sub_sock", lambda *args, **kwargs: None)
-    monkeypatch.setattr(tesla_routed.messaging, "recv_one_or_none", lambda sock: inbox.pop(0) if inbox else None)
-    return tesla_routed.CanReader()
+    monkeypatch.setattr(can_reader.messaging, "sub_sock", lambda *args, **kwargs: None)
+    monkeypatch.setattr(can_reader.messaging, "recv_one_or_none", lambda sock: inbox.pop(0) if inbox else None)
+    return can_reader.CanReader()
 
   def test_vin(self, monkeypatch):
     vin = VIN.encode()
     parts = [b"\x10" + bytes(4) + vin[:3], b"\x11" + vin[3:10], b"\x12" + vin[10:]]
-    monkeypatch.setattr(tesla_routed, "VIN_TIME", 0.1)
+    monkeypatch.setattr(can_reader, "VIN_TIME", 0.1)
     self.assertEqual(self.make(monkeypatch, *((0x405, 1, part) for part in parts)).read_vin(), VIN)
     self.assertIsNone(self.make(monkeypatch, *((0x405, 0, part) for part in parts)).read_vin())
 

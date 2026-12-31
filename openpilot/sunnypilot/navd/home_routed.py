@@ -2,7 +2,7 @@
 """Takes the car's destination from a small file that Home Assistant keeps, and writes it to NavDestination.
 
 A backup for tesla_routed: it stands back while the car itself answers over Bluetooth.
-No Tesla, Tessie or Home Assistant login is on this device, see tools/home_route.
+See tools/home_route.
 """
 import json
 import signal
@@ -16,7 +16,8 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.navd.home_link import load_link
-from openpilot.sunnypilot.navd.tesla.tesla_routed import CanReader
+from openpilot.sunnypilot.navd.route_source import RouteSource
+from openpilot.sunnypilot.navd.tesla.can_reader import CanReader
 
 STATUS_KEY, CAR_STATUS_KEY = "HomeRouteStatus", "TeslaRouteStatus"
 CAR_ANSWERS = ("route", "no_route")  # Bluetooth knows for sure
@@ -45,31 +46,22 @@ def parse(data: bytes, key: bytes, now: float) -> dict[str, float] | None:
   try:
     answer = json.loads(AESGCM(key).decrypt(data[:12], data[12:], None))
     fresh = now - float(answer["time"]) <= MAX_AGE
-    latitude, longitude = (float(answer[name]) for name in ("latitude", "longitude")) if "latitude" in answer else (None, None)
+    destination = {name: float(answer[name]) for name in ("latitude", "longitude")} if "latitude" in answer else None
   except (InvalidTag, ValueError, TypeError, KeyError):
     raise ValueError("not a destination") from None  # json's own error holds the text
   if not fresh:
     raise ValueError("too old")
-  if latitude is None or longitude is None:
-    return None
-  if not (abs(latitude) <= 90 and abs(longitude) <= 180):  # also NaN
+  if destination is not None and not (abs(destination["latitude"]) <= 90 and abs(destination["longitude"]) <= 180):  # also NaN
     raise ValueError("not a destination")
-  return {"latitude": latitude, "longitude": longitude}
+  return destination
 
 
-class HomeRoute:
+class HomeRoute(RouteSource):
   """Keeps NavDestination in step with home, unless the car itself answers."""
 
   def __init__(self, params):
-    self._params = params
-    self._destination: dict[str, float] | None = None
-    self._status: str | None = None
+    super().__init__(params, STATUS_KEY)
     self._failures = 0
-
-  def set_status(self, status: str):
-    if status != self._status:
-      self._status = status
-      self._params.put(STATUS_KEY, status)
 
   def stand_back(self) -> bool:
     """Whether the car itself answers over Bluetooth."""
@@ -96,31 +88,25 @@ class HomeRoute:
       self._params.put("NavDestination", destination)
     self.set_status("route")
 
-  def on_failure(self):
+  def on_failure(self, error: Exception):
     self._failures += 1
+    if self._failures == 1:  # requests' messages hold the address
+      cloudlog.warning(f"home route: {error if type(error) is ValueError else type(error).__name__}")
     if self._failures >= MAX_FAILURES:
       self.clear()
       self.set_status("offline")
 
-  def clear(self):
-    # another source may have set its own since
-    if self._destination is not None and self._params.get("NavDestination") == self._destination:
-      self._params.remove("NavDestination")
-    self._destination = None
 
-
-def step(route: HomeRoute, session: requests.Session):
+def step(route: HomeRoute, session: requests.Session, in_use: bool):
   link = load_link()
-  if link is None:
+  if link is None or not in_use:
     route.clear()
-    route.set_status("no_link")
+    route.set_status("no_link" if link is None else "idle")
   elif not route.stand_back():
     try:
       destination = read_destination(session, *link, time.time())
     except (requests.RequestException, ValueError) as e:
-      # requests' messages hold the address
-      cloudlog.warning(f"home route: {e if type(e) is ValueError else type(e).__name__}")
-      route.on_failure()
+      route.on_failure(e)
       return
     if not route.stand_back():  # the car may have answered since
       route.on_answer(destination)
@@ -135,11 +121,7 @@ def main():
   session = requests.Session()
   try:
     while True:
-      if bus.in_use():
-        step(route, session)
-      else:
-        route.clear()
-        route.set_status("idle" if load_link() is not None else "no_link")
+      step(route, session, bus.in_use())
       bus.wait(READ_WAIT)
   finally:
     route.clear()
