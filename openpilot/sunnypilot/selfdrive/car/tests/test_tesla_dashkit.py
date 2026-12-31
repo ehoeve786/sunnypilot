@@ -52,6 +52,18 @@ class TestTeslaDashKit(OpenpilotTestCase):
     sp = self.update(t, lanes=0b10)
     assert not sp.lcLeftOk and sp.lcRightOk
 
+  def test_clear_of_cars(self):
+    # without the lane flag and the car's offer, which end while it crosses the line
+    t = 10 * S
+    sp = self.update(t, alc=0, lanes=0)
+    assert not sp.lcLeftOk and not sp.lcRightOk and sp.lcLeftClear and sp.lcRightClear
+    sp = self.update(t, bsm=(True, False), lead=car_log_lead(right_m=8.0))
+    assert not sp.lcLeftClear and not sp.lcRightClear
+    sp = self.update(t + 2 * S)
+    assert sp.lcLeftClear and not sp.lcRightClear
+    sp = self.gate(t + 20 * S)
+    assert not sp.lcLeftClear and not sp.lcRightClear, "stale"
+
   def test_gate_waits_after_blind_spot_and_near_car(self):
     t = 10 * S
     self.update(t, bsm=(True, False), lead=car_log_lead(right_m=8.0))

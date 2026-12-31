@@ -15,7 +15,9 @@ HOV_FLAG_ERROR = 0.4  # it often leaves out an HOV lane on the left
 DRIFT = 0.01  # 1/s, forgets slowly: lane changes can be missed and the map can be wrong
 JUMP = 2.0  # m, the lane center moves by a lane width when the car crosses a line
 JUMP_TIME = 1.0  # s, the model can lose the lines while the car is on one
+OUTSIDE_TIME = 15.0  # s, a line crossed beyond the lanes of the map means it opens that lane soon
 MISSED = 0.15  # chance of a lane change while they were lost for longer
+RAMP_MISSED = 0.5  # where lanes open and the lines are hard to follow
 KNOWN = 0.8  # probability from which a lane counts as known
 HOLD = 0.4  # and below which the last known one is dropped
 CERTAIN = 0.95  # probability from which a lane is certain, once it stays there
@@ -30,6 +32,8 @@ class LaneEstimator:
     self._offset_age = 0.0
     self.lane: int | None = None  # None when unknown
     self._certain_time = 0.0
+    self._outside = np.zeros(2)  # chance of being one lane beyond the last on the map, right and left
+    self._outside_age = 0.0
 
   @property
   def lane_from_left(self) -> int | None:
@@ -46,6 +50,7 @@ class LaneEstimator:
     self.lane = None
     self._certain_time = 0.0
     self._offset = None
+    self._outside = np.zeros(2)
     n = max(edge.lanes, 1) if edge is not None else 1
     self.belief = np.full(n, 1 / n) if belief is None else belief
     self._pick_lane()
@@ -59,8 +64,9 @@ class LaneEstimator:
     elif self.lane is None or self.lane >= len(self.belief) or self.belief[self.lane] < HOLD:
       self.lane = None
 
-  def set_edge(self, edge: Edge, exit_lanes: set[int] | None = None, lanes_joining: int = 0):
-    """Carry the belief over to the next piece of road. exit_lanes: lanes of the last one, from the left, that lead here."""
+  def set_edge(self, edge: Edge, exit_lanes: set[int] | None = None, lanes_joining: int = 0, left_exit: bool = False):
+    """Carry the belief over to the next piece of road. exit_lanes: lanes of the last one, from the left, that lead here.
+    left_exit: the next exit is on the left."""
     last, n = self.edge, edge.lanes
     if last is None or not last.lanes or not n:
       self.reset(edge)
@@ -74,23 +80,27 @@ class LaneEstimator:
       m = len(belief)
       if belief.sum() < 0.05:  # the car went where its lane doesn't lead: the lane was wrong
         belief = np.ones(m)
-    self.belief = self._resize(belief / belief.sum(), n, last, min(lanes_joining, max(n - m, 0)))
+    self.belief = self._resize(belief / belief.sum(), edge, last, min(lanes_joining, max(n - m, 0)), left_exit)
     if n != last.lanes:
       self._certain_time = 0.0
+      self._outside = np.zeros(2)
     self.lane = None
     self._pick_lane()
 
-  @staticmethod
-  def _resize(belief: np.ndarray, n: int, last: Edge, joining: int) -> np.ndarray:
-    m = len(belief)
+  def _resize(self, belief: np.ndarray, edge: Edge, last: Edge, joining: int, left_exit: bool) -> np.ndarray:
+    m, n = len(belief), edge.lanes
     change = n - m
     if change == 0:
       return belief
     if change > 0:
-      # lanes open on the right more often than on the left; those of a merging ramp always do
+      # lanes open on the side of the next exit, mostly the right; those of a merging ramp always do. From a ramp, the road is on the left
+      p_left = 0.9 if left_exit or (last.is_link and not edge.is_link) else 0.2
       right = np.r_[np.zeros(change), belief]
       left = np.r_[belief, np.zeros(change)]
-      new = right if joining == change else 0.8 * right + 0.2 * left
+      # a car that crossed into the new lane before the map had it
+      right[change - 1:change + 1] = right[change] * np.array([self._outside[0], 1 - self._outside[0]])
+      left[m - 1:m + 1] = left[m - 1] * np.array([1 - self._outside[1], self._outside[1]])
+      new = right if joining == change else (1 - p_left) * right + p_left * left
     else:
       ends_right = bool(last.turns) and last.turns[-1].startswith('merge_to_left')
       ends_left = bool(last.turns) and last.turns[0].startswith('merge_to_right')
@@ -103,29 +113,35 @@ class LaneEstimator:
     return new / new.sum()
 
   def update(self, dt: float, left_lane: bool | None, right_lane: bool | None, center: float | None,
-             left_gap: float | None, right_gap: float | None):
+             left_gap: float | None, right_gap: float | None, ramps: tuple[bool, bool] = (False, False)):
     """One look at the road.
 
     left_lane, right_lane: the car's own flags for a lane beside it, None without them.
     center: the middle of the car's lane, m to the right of the car.
     left_gap, right_gap: m from the lane line to the road edge, None when the model isn't sure.
+    ramps: whether one leaves or joins nearby on the left and on the right.
     """
-    self._track_changes(dt, center)
-    self._weigh(dt, left_lane, right_lane, left_gap, right_gap)
+    self._track_changes(dt, center, ramps)
+    self._weigh(dt, left_lane, right_lane, left_gap, right_gap, ramps)
     self._certain_time = self._certain_time + dt if self._offset is not None and self.belief.max() >= CERTAIN else 0.0
 
-  def _weigh(self, dt: float, left_lane: bool | None, right_lane: bool | None, left_gap: float | None, right_gap: float | None):
+  def _weigh(self, dt: float, left_lane: bool | None, right_lane: bool | None, left_gap: float | None, right_gap: float | None,
+             ramps: tuple[bool, bool]):
     n = len(self.belief)
     if n == 1:
       return
     from_right = np.arange(n)
     left_error = HOV_FLAG_ERROR if self.edge is not None and self.edge.hov_left else FLAG_ERROR
     likelihood = np.ones(n)
-    for flag, gap, beyond, error in ((right_lane, right_gap, from_right, FLAG_ERROR), (left_lane, left_gap, n - 1 - from_right, left_error)):
-      if flag is not None:
+    for flag, gap, beyond, error, ramp in ((right_lane, right_gap, from_right, FLAG_ERROR, ramps[1]),
+                                           (left_lane, left_gap, n - 1 - from_right, left_error, ramps[0])):
+      if flag is not None and not (flag and ramp):
         exists = np.full(n, 1 - FLAG_ERROR)
-        exists[beyond == 1] = 1 - error
+        # left out or not, it stays that way: only a missing lane says something about where the car is
+        exists[beyond == 1] = 1 - (FLAG_ERROR if flag else error)
         exists[beyond == 0] = FLAG_ERROR
+        if ramp:  # exit and merge lanes start and end elsewhere than on the map
+          exists[beyond <= 1] = 0.5
         likelihood *= exists if flag else 1 - exists
       if gap is not None:
         likelihood *= np.exp(-np.abs(gap - EDGE_GAP[np.minimum(beyond, len(EDGE_GAP) - 1)]) / EDGE_GAP_SCALE) + 0.05
@@ -134,30 +150,37 @@ class LaneEstimator:
     self.belief = (1 - DRIFT * dt) * belief + DRIFT * dt / n
     self._pick_lane()
 
-  def _track_changes(self, dt: float, center: float | None):
+  def _track_changes(self, dt: float, center: float | None, ramps: tuple[bool, bool]):
+    self._outside_age += dt
+    if self._outside_age > OUTSIDE_TIME:
+      self._outside = np.zeros(2)
     lost, self._offset_age = self._offset_age, self._offset_age + dt
     if lost < JUMP_TIME <= self._offset_age:
       self._offset = None
       belief = np.pad(self.belief, 1)
-      self.belief = (1 - MISSED) * self.belief + MISSED / 2 * (belief[:-2] + belief[2:])
+      missed = RAMP_MISSED if any(ramps) else MISSED
+      self.belief = (1 - missed) * self.belief + missed / 2 * (belief[:-2] + belief[2:])
       self.belief /= self.belief.sum()
     if center is None:
       return
     last = self._offset
     self._offset, self._offset_age = center, 0.0
-    if last is None or abs(center - last) < JUMP or len(self.belief) == 1:
+    if last is None or abs(center - last) < JUMP:
       return
     self._certain_time = 0.0
-    # crossing the left line makes the new lane's center jump to the left
-    moved = np.zeros_like(self.belief)
-    if center < last:
-      moved[1:] = self.belief[:-1]
-      moved[-1] += self.belief[-1]
-    else:
-      moved[:-1] = self.belief[1:]
-      moved[0] += self.belief[0]
-    self.belief = moved
-    self.lane = None
+    # crossing the left line makes the new lane's center jump to the left, and crossing the right line mirrors it
+    order = 1 if center < last else -1
+    belief, outside = self.belief[::order], self._outside[::order]
+    back = belief[0] * outside[0]  # from beyond the map into its last lane again
+    moved = np.r_[back, belief[:-1]]
+    moved[1:2] -= back
+    beyond = belief[-1] - (back if len(belief) == 1 else 0.0)
+    moved[-1] += beyond
+    self._outside = np.array([0.0, beyond / max(moved[-1], 1e-9)])[::order]
+    self._outside_age = 0.0
+    self.belief = moved[::order]
+    if len(moved) > 1:
+      self.lane = None
 
 
 def read_model(model) -> tuple[float | None, float | None, float | None]:

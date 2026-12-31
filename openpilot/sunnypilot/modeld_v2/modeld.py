@@ -48,6 +48,7 @@ from openpilot.sunnypilot.modeld_v2.meta_helper import load_meta_constants
 from openpilot.sunnypilot.modeld_v2.camera_offset_helper import CameraOffsetHelper
 from openpilot.sunnypilot.modeld_v2.light_frame import get_light_warp_matrix
 from openpilot.sunnypilot.livedelay.helpers import get_lat_delay
+from openpilot.sunnypilot.modeld_v2.desire_history import clear_desires, desire_queues
 from openpilot.sunnypilot.modeld_v2.modeld_base import ModelStateBase
 from openpilot.sunnypilot.modeld_v2.helpers import load_model
 from openpilot.sunnypilot.modeld_v2.frame_fusion import fused_with_warp
@@ -78,9 +79,9 @@ def _find_driving_pkl(bundle):
   return None
 
 
-def _clear_turns(queues: list[Tensor]) -> None:
+def _clear_on_device(queues: list[Tensor], left: int) -> None:
   for queue in queues:
-    queue[..., log.Desire.turnLeft:log.Desire.turnRight + 1].assign(0).realize()
+    queue[..., left:left + 2].assign(0).realize()
 
 
 class FrameMeta:
@@ -113,7 +114,7 @@ class ModelState(ModelStateBase):
     self.MIN_LAT_CONTROL_SPEED = 0.3
     self.PLANPLUS_CONTROL: float = 1.0
     self.chestnut = chestnut
-    self._clear_turns_jit = TinyJit(_clear_turns)
+    self._clear_jits = {left: TinyJit(_clear_on_device) for left in (log.Desire.turnLeft, log.Desire.laneChangeLeft)}
 
     pkl_path = _find_driving_pkl(model_bundle)
     assert pkl_path is not None, f"No driving pkl found for {'chestnut' if chestnut else 'small model'} — all models must be compiled with compile_modeld.py"
@@ -157,19 +158,24 @@ class ModelState(ModelStateBase):
     if self.chestnut:
       for _ in range(2):  # TinyJit compiles on its first two calls
         self.clear_turn_desire()
+        self.clear_lane_change_desire()
     self.adapter.reset_warmup_buffers()
     self.prev_desire[:] = 0
 
   def clear_turn_desire(self) -> None:
-    queues = [queue for name, queue in self.adapter.input_queues.items() if 'desire' in name and queue.shape[-1] == self.constants.DESIRE_LEN]
+    self._clear_desires(log.Desire.turnLeft)
+
+  def clear_lane_change_desire(self) -> None:
+    """The model finishes a lane change it was asked for in the last seconds, unless that is taken out of its history."""
+    self._clear_desires(log.Desire.laneChangeLeft)
+
+  def _clear_desires(self, left: int) -> None:
+    queues = desire_queues(self.adapter.input_queues, self.constants.DESIRE_LEN)
     if self.chestnut:
       # no host mapping over USB: as_memoryview would return a copy
-      self._clear_turns_jit(queues)
-      return
-    for queue in queues:
-      # written through the host mapping: a tensor op here compiles a kernel mid-drive, ~0.5 s on the first turn
-      history = np.frombuffer(queue.uop.buffer.as_memoryview(allow_zero_copy=True), dtype=queue.dtype.fmt).reshape(queue.shape)
-      history[..., [log.Desire.turnLeft, log.Desire.turnRight]] = 0
+      self._clear_jits[left](queues, left)
+    else:
+      clear_desires(queues, left)
 
   @property
   def mlsim(self) -> bool:
@@ -365,7 +371,7 @@ def main(demo=False):
   pub_socks = ["modelV2", "drivingModelData", "cameraOdometry", "modelDataV2SP"] + (["chestnutGpuState"] if CHESTNUT else [])
   pm = PubMaster(pub_socks)
   sm = SubMaster(["deviceState", "carState", "narrowRoadCameraState", "extrinsicsCalibration", "driverMonitoringState",
-                  "carControl", "controlsState", "lateralDelay", "carStateSP"])
+                  "carControl", "controlsState", "lateralDelay", "carStateSP", "highwayGuideSP"])
 
   publish_state = PublishState()
   chestnut_state = ChestnutGpuState(pm, model.chestnut) if CHESTNUT else None
@@ -508,6 +514,9 @@ def main(demo=False):
         # small model first: it takes over if the chestnut clear raises
         for turn_model in filter(None, (small_model, model)):
           turn_model.clear_turn_desire()
+      if DH.highway.aborted:
+        for lane_change_model in filter(None, (small_model, model)):
+          lane_change_model.clear_lane_change_desire()
       send_chestnut = (chestnut_state is not None and
                        run_count % round(model.constants.MODEL_FREQ / SERVICE_LIST['chestnutGpuState'].frequency) == 0)
       model_output = model.run(bufs, transforms, inputs, chestnut_state.send if send_chestnut else None)
@@ -548,6 +557,7 @@ def main(demo=False):
       lane_change_prob = l_lane_change_prob + r_lane_change_prob
       left_edge, right_edge = RELC.update_and_fill(modelv2_send.modelV2, mdv2sp_send.modelDataV2SP, v_ego)
       turn_active = DH.turn_frames > 0
+      DH.highway.read(sm, modelv2_send.modelV2)
       DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob, left_edge, right_edge, DH.lane_change_gate(sm))
       # a re-pulse sent late in a turn outlives it and reads as another turn coming: drop it once the model has finished the turn
       turn_clear_pending = (turn_clear_pending or turn_active) and DH.turn_frames == 0
@@ -558,6 +568,7 @@ def main(demo=False):
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
       mdv2sp_send.valid = modelv2_send.valid
       mdv2sp_send.modelDataV2SP.laneTurnDirection = DH.lane_turn_direction
+      mdv2sp_send.modelDataV2SP.turnSignal = DH.highway.side
       mdv2sp_send.modelDataV2SP.blendfulCurvature = blendful.curvature
       mdv2sp_send.modelDataV2SP.blendfulTrust = float(blendful.trust)
       mdv2sp_send.modelDataV2SP.modelCurvature = float(blendful.model_curvature)

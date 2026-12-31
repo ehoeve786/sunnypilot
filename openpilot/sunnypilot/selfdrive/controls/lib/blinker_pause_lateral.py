@@ -26,15 +26,16 @@ class BlinkerPauseLateral:
     self.min_speed = self.params.get("BlinkerMinLateralControlSpeed", return_default=True)
     self.reengage_delay = self.params.get("BlinkerLateralReengageDelay", return_default=True)
 
+  @property
+  def min_speed_ms(self) -> float:
+    return self.min_speed * (CV.KPH_TO_MS if self.is_metric else CV.MPH_TO_MS)
+
   def update(self, CS: car.CarState, DT_CTRL: float = 0.01) -> bool:
     if not self.enabled:
       return False
 
     one_blinker = CS.leftBlinker != CS.rightBlinker
-    speed_factor = CV.KPH_TO_MS if self.is_metric else CV.MPH_TO_MS
-    min_speed_ms = self.min_speed * speed_factor
-
-    below_speed = CS.vEgo < min_speed_ms
+    below_speed = CS.vEgo < self.min_speed_ms
 
     if one_blinker and below_speed:
       self.blinker_off_timer = self.reengage_delay

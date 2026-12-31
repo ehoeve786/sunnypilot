@@ -24,6 +24,7 @@ BLOCKED_PARAMS = {
   "GithubSshKeys",   # Direct SSH key injection
   "HasAcceptedTerms",
   "HasAcceptedTermsSP",
+  "HighwayLaneChange",  # Lets the car signal and change lanes by itself
   "HomeRoute",  # Reads the car's destination from home
   "OnroadCycleRequested",      # Prevent remote cycle trigger
   "ParamsVersion",         # Device-managed version counter

@@ -360,6 +360,7 @@ struct OnroadEventSP @0xda96579883444c35 {
     e2eChime @23;
     laneChangeRoadEdge @24;
     bigModelReady @25;
+    laneChangeSignaled @26;
   }
 }
 
@@ -389,6 +390,7 @@ struct CarControlSP @0xa5cd762cd951a455 {
   leadOne @2 :LeadData;
   leadTwo @3 :LeadData;
   intelligentCruiseButtonManagement @4 :IntelligentCruiseButtonManagement;
+  turnSignal @5 :UInt8;  # wanted for a lane change of the car's own: 0 none, 1 left, 2 right
 
   struct Param {
     key @0 :Text;
@@ -479,9 +481,12 @@ struct CarStateSP @0xb86e6369214c01c8 {
   lcGated @22 :Bool;
   lcLeftOk @23 :Bool;
   lcRightOk @24 :Bool;
-  # Tesla turn signal test
+  # Tesla turn signals
   turnSignalSide @25 :UInt8;  # ours: 0 none, 1 left, 2 right
   turnSignalStatus @26 :UInt8;  # Status in opendbc's turn_signal.py
+  # the part of the gate that watches for cars, which still holds while the car crosses the line
+  lcLeftClear @27 :Bool;
+  lcRightClear @28 :Bool;
 }
 
 struct LiveMapDataSP @0xf416ec09499d9d19 {
@@ -504,6 +509,7 @@ struct ModelDataV2SP @0xa1680744031fdb2d {
   blendfulLeftProb @7 :Float32;
   blendfulRightProb @8 :Float32;
   blendfulLaneWidth @9 :Float32;
+  turnSignal @10 :UInt8;  # wanted by the highway lane change: 0 none, 1 left, 2 right
 
   enum TurnDirection {
     none @0;
@@ -536,6 +542,8 @@ struct HighwayGuideSP @0xc2243c65e0340384 {
   exitName @8 :Text;
   exitOnRoute @9 :Bool;  # the exit to take
   highlight @10 :Bool;  # the car's lane is certain enough to color the nearest one on the road
+  junctionDistance @11 :Float32;  # m to where the target lanes of the route part from the others, 0 without
+  mapped @12 :Bool;  # those lanes are on the map as such, not worked out from the number of lanes
 }
 
 struct StreetGuideSP @0x9ccdc8676701b412 {

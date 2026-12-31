@@ -6,11 +6,12 @@ from opendbc.car.structs import car
 from opendbc.car.tesla.interface import CarInterface
 from opendbc.car.tesla.values import CAR, CANBUS
 from opendbc.sunnypilot.car.interfaces import setup_interfaces
-from opendbc.sunnypilot.car.tesla.turn_signal import FAULT_TIME, LOCK_TIME, MAX_TIME, TRIES, Request, Status, TurnSignal, create_turn_signal
+from opendbc.sunnypilot.car.tesla.turn_signal import FAULT_TIME, HIGHWAY_MAX_TIME, HIGHWAY_MIN_SPEED, LOCK_TIME, MAX_TIME, TRIES, \
+  Request, Status, TurnSignal, create_turn_signal
 from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP, TeslaSafetyFlagsSP
 from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
-from openpilot.sunnypilot.selfdrive.car.interfaces import initialize_params, read_turn_signal_request
+from openpilot.sunnypilot.selfdrive.car.interfaces import end_turn_signal, initialize_params, read_turn_signal_request
 
 GearShifter = car.CarState.GearShifter
 LEFT, RIGHT, CANCEL = Request.LEFT, Request.RIGHT, Request.CANCEL
@@ -19,20 +20,22 @@ LAMP_FRAMES = 15
 
 
 class FakeCar:
-  """A parked car whose lamps follow the requests, and the sender answering it."""
+  """A parked or driving car whose lamps follow the requests, and the sender answering it."""
 
-  def __init__(self):
-    self.turn_signal = TurnSignal()
+  def __init__(self, driving=False):
+    self.turn_signal = TurnSignal(test=not driving)
     self.frame = 0
     self.sent: list[tuple[int, Request]] = []
     self.lamp = Request.NONE
     self.lamp_works = True
     self.car_sends = True
     self.hazards = False
-    self.engaged = False
+    self.engaged = self.steering = driving
+    self.wanted = Request.NONE
     self.CS = SimpleNamespace(body_controls={"DAS_turnIndicatorRequest": 0}, body_controls_ts=0, body_controls_fresh=True,
                               turn_stalk=0, summon=False, out=SimpleNamespace(
-      gearShifter=GearShifter.park, standstill=True, leftBlinker=False, rightBlinker=False, accFaulted=False, invalidLkasSetting=False))
+      gearShifter=GearShifter.drive if driving else GearShifter.park, standstill=not driving, vEgoRaw=30. * driving,
+      leftBlinker=False, rightBlinker=False, accFaulted=False, invalidLkasSetting=False))
 
   @property
   def requests(self):
@@ -51,7 +54,7 @@ class FakeCar:
       if self.lamp_works and self.sent and self.frame == self.sent[-1][0] + LAMP_FRAMES:
         self.lamp = self.sent[-1][1] if self.sent[-1][1] != CANCEL else Request.NONE
       self.CS.out.leftBlinker, self.CS.out.rightBlinker = self.hazards or self.lamp == LEFT, self.hazards or self.lamp == RIGHT
-      request = self.turn_signal.update(self.CS, self.engaged)
+      request = self.turn_signal.update(self.CS, self.engaged, self.steering, self.wanted)
       if request:
         assert self.frame % BODY_FRAMES == 0, "only right after the car's frame"
         self.sent.append((self.frame, request))
@@ -133,7 +136,7 @@ class TestTeslaTurnSignal(OpenpilotTestCase):
 
   def test_the_car_wins(self):
     self.car.run(2, LEFT)
-    self.car.CS.body_controls["DAS_turnIndicatorRequest"] = 3
+    self.car.CS.body_controls["DAS_turnIndicatorRequest"] = RIGHT
     assert self.car.run(MAX_TIME) == Status.CAR
     assert self.car.requests == [LEFT]
 
@@ -212,12 +215,90 @@ class TestTeslaTurnSignal(OpenpilotTestCase):
     assert self.car.requests == [LEFT, CANCEL]
 
 
+class TestTeslaHighwayTurnSignal(OpenpilotTestCase):
+  def setup_method(self):
+    self.car = FakeCar(driving=True)
+
+  def want(self, side, seconds):
+    self.car.wanted = side
+    return self.car.run(seconds)
+
+  def test_on_while_wanted(self):
+    for side in (LEFT, RIGHT):
+      self.car.sent.clear()
+      assert self.want(side, MAX_TIME + 10) == Status.ON
+      assert self.car.turn_signal.side == side and self.car.requests == [side]
+      assert self.want(Request.NONE, 1.5) == Status.OFF
+      assert self.car.lamp == Request.NONE and self.car.requests == [side, CANCEL]
+
+  def test_time_limit(self):
+    assert self.want(LEFT, HIGHWAY_MAX_TIME - 0.1) == Status.ON
+    assert self.car.run(1.5) == Status.TIMEOUT
+    assert self.car.requests == [LEFT, CANCEL]
+
+  def test_changes_sides_only_through_off(self):
+    self.want(LEFT, 2)
+    assert self.want(RIGHT, 5) == Status.OFF
+    assert self.car.requests == [LEFT, CANCEL]
+
+  def test_starts_only_while_steering_at_speed(self):
+    for owner, name, value in ((self.car.CS.out, "gearShifter", GearShifter.neutral), (self.car.CS.out, "vEgoRaw", HIGHWAY_MIN_SPEED),
+                               (self.car, "steering", False), (self.car.CS, "summon", True)):
+      before = getattr(owner, name)
+      setattr(owner, name, value)
+      assert self.want(LEFT, 2) == Status.NOT_READY, name
+      setattr(owner, name, before)
+      self.car.run(2)
+      assert not self.car.sent, "it doesn't start late"
+      self.want(Request.NONE, 1)
+
+  def test_cancels_when_slow_or_not_steering(self):
+    for owner, name, value in (("out", "vEgoRaw", HIGHWAY_MIN_SPEED), ("car", "steering", False)):
+      self.car = FakeCar(driving=True)
+      self.want(LEFT, 2)
+      setattr(self.car.CS.out if owner == "out" else self.car, name, value)
+      assert self.car.run(2) == Status.NOT_READY
+      assert self.car.requests == [LEFT, CANCEL]
+
+  def test_the_stalk_wins(self):
+    self.want(LEFT, 2)
+    self.car.CS.turn_stalk, self.car.lamp = 2, Request.NONE
+    self.car.run(0.2)
+    self.car.CS.turn_stalk = 0
+    assert self.car.run(LOCK_TIME + 5) == Status.STALK
+    assert self.car.requests == [LEFT], "it doesn't come back"
+
+  def test_the_car_cancels_after_the_lane_change(self):
+    self.want(LEFT, 5)
+    self.car.CS.body_controls["DAS_turnIndicatorRequest"] = 3
+    self.car.lamp = Request.NONE
+    self.car.run(0.5)
+    self.car.CS.body_controls["DAS_turnIndicatorRequest"] = 0
+    assert self.car.run(2) == Status.CAR
+    assert self.car.requests == [LEFT, CANCEL]
+    self.want(Request.NONE, 1)
+    assert self.want(RIGHT, 2) == Status.ON, "the safety code's lock is free again"
+
+  def test_not_sent_again_past_the_safety_codes_limit(self):
+    self.want(LEFT, MAX_TIME + 1)
+    self.car.lamp = Request.NONE
+    self.car.lamp_works = False
+    assert self.car.run(2) == Status.NO_LAMP
+    assert self.car.requests == [LEFT, CANCEL]
+
+  def test_the_test_needs_its_own_setting(self):
+    self.car.CS.out.gearShifter, self.car.CS.out.standstill, self.car.engaged = GearShifter.park, True, False
+    self.car.run(2, LEFT)
+    assert not self.car.sent
+
+
 class TestTeslaTurnSignalInterface(OpenpilotTestCase):
   def setup_method(self):
     self.params = Params()
 
-  def make(self, enabled=True, vehicle_bus=True):
+  def make(self, enabled=True, vehicle_bus=True, highway=False):
     self.params.put_bool("TeslaTurnSignalTest", enabled, block=True)
+    self.params.put_bool("HighwayLaneChange", highway, block=True)
     fingerprint = {bus: {0x3DF: 8} if bus == CANBUS.vehicle and vehicle_bus else {} for bus in range(4)}
     CP = CarInterface.get_params(CAR.TESLA_MODEL_Y, fingerprint, [], alpha_long=True, is_release=False, docs=False)
     CP_SP = CarInterface.get_params_sp(CP, CAR.TESLA_MODEL_Y, fingerprint, [], alpha_long=True, is_release_sp=False, docs=False)
@@ -229,15 +310,18 @@ class TestTeslaTurnSignalInterface(OpenpilotTestCase):
     read_turn_signal_request(CI, self.params)
 
   def test_only_with_the_setting_and_the_vehicle_bus(self):
-    for enabled, vehicle_bus in product((False, True), repeat=2):
-      CI = self.make(enabled, vehicle_bus)
+    for enabled, vehicle_bus, highway in product((False, True), repeat=3):
+      CI = self.make(enabled, vehicle_bus, highway)
+      highway_on = highway and vehicle_bus
+      assert bool(CI.CP_SP.flags & TeslaFlagsSP.TURN_SIGNAL_HIGHWAY) == highway_on
+      assert bool(CI.CP_SP.safetyParam & TeslaSafetyFlagsSP.TURN_SIGNAL_HIGHWAY) == highway_on
       on = enabled and vehicle_bus
       assert bool(CI.CP_SP.flags & TeslaFlagsSP.TURN_SIGNAL_TEST) == on
       assert bool(CI.CP_SP.safetyParam & TeslaSafetyFlagsSP.TURN_SIGNAL_TEST) == on
-      assert (CI.CC.turn_signal is not None) == on
+      assert (CI.CC.turn_signal is not None) == (on or highway_on)
       self.request(CI, LEFT)
-      assert (self.params.get("TeslaTurnSignalRequest") is None) == on
-      if on:
+      assert (self.params.get("TeslaTurnSignalRequest") is None) == (on or highway_on)
+      if on or highway_on:
         assert not CI.CC.turn_signal.commands, "pressed before the controller runs"
 
   def test_copies_the_cars_frame(self):
@@ -259,3 +343,16 @@ class TestTeslaTurnSignalInterface(OpenpilotTestCase):
       # the car's own cancels keep the reason
       cancel = create_turn_signal(CI.CC.packer_adas, CI.CS.body_controls, CANCEL)
       assert cancel == (0x3E9, bytes.fromhex("f10b3c0000000024"), CANBUS.vehicle)
+
+  def test_highway_signal_ends_without_car_control(self):
+    CI = self.make(enabled=False, highway=True)
+    CC = structs.CarControl.new_message(latActive=True).as_reader()
+    make_msg = CI.CC.packer.make_can_msg
+    requests = []
+    for second, wanted in enumerate((0, int(LEFT), None), 1):  # None: no carControl
+      CI.update([(second * 10 ** 9, [make_msg("DI_systemStatus", CANBUS.party, {"DI_gear": 4}),
+                                     make_msg("DI_speed", CANBUS.party, {"DI_vehicleSpeed": 100}), (0x249, bytes(4), CANBUS.vehicle),
+                                     (0x3E9, bytes.fromhex("f1083c000000f011"), CANBUS.vehicle)])])
+      sends = end_turn_signal(CI) if wanted is None else CI.apply(CC, structs.CarControlSP(turnSignal=wanted), 0)[1]
+      requests += [msg[1][1] & 3 for msg in sends if msg[0] == 0x3E9]
+    assert requests == [LEFT, CANCEL]

@@ -98,6 +98,14 @@ class TeslaSettings(BrandSettings):
       callback=self._on_home_link,
     )
     self.home_link_button.action_item.set_value(lambda: HOME_STATUS.get(ui_state.home_route_status or "", lambda: "")())
+    self.highway_lane_change_toggle = toggle_item_sp(
+      tr("Auto Signal and Lane Change on Highways (Beta)"),
+      tr("When your route needs another lane, the car signals by itself and changes lanes once the lane change gate finds that lane clear. " +
+         "The stalk, the brake or a pull on the wheel against it stops it. Needs steering on, a route, the DashKit, and Auto Lane Change not Off. " +
+         "It can miss cars or pick the wrong lane: keep watching the road. Can be changed while the vehicle is off."),
+      enabled=ui_state.is_offroad,
+      param="HighwayLaneChange",
+    )
     self.turn_signal_toggle = toggle_item_sp(
       tr("Turn Signal Test"),
       tr("Lets you switch the turn signals on and off from this screen, in Park only. It ends after 10 seconds, and the stalk always wins. " +
@@ -120,7 +128,8 @@ class TeslaSettings(BrandSettings):
     )
     self.turn_signal_cancel.action_item.set_value(self._turn_signal_status)
     self.items = [self.coop_steering_toggle, self.mads_screen_button, self.distance_control_toggle, self.route_toggle, self.route_key_button,
-                  self.home_toggle, self.home_link_button, self.turn_signal_toggle, self.turn_signal_buttons, self.turn_signal_cancel]
+                  self.home_toggle, self.home_link_button, self.highway_lane_change_toggle,
+                  self.turn_signal_toggle, self.turn_signal_buttons, self.turn_signal_cancel]
 
   @staticmethod
   def _request_turn_signal(request: Request):
@@ -185,6 +194,7 @@ class TeslaSettings(BrandSettings):
     has_vehicle_bus = ui_state.CP_SP is not None and bool(ui_state.CP_SP.flags & TeslaFlagsSP.HAS_VEHICLE_BUS)
     self.mads_screen_button.set_visible(has_vehicle_bus)
 
+    self.highway_lane_change_toggle.set_visible(has_vehicle_bus)
     self.turn_signal_toggle.set_visible(has_vehicle_bus)
     turn_signal_test = has_vehicle_bus and ui_state.params.get_bool("TeslaTurnSignalTest")
     self.turn_signal_buttons.set_visible(turn_signal_test)

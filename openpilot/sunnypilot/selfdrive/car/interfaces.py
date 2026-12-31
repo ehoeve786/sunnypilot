@@ -110,6 +110,12 @@ def read_turn_signal_request(CI: CarInterfaceBase, params: Params) -> None:
       turn_signal.commands.append(request)
 
 
+def end_turn_signal(CI: CarInterfaceBase) -> list[tuple[int, bytes, int]]:
+  """Without carControl nothing else would cancel a signal that is on."""
+  update = getattr(CI.CC, "update_turn_signal", None)
+  return update(CI.CS) if update is not None else []
+
+
 def initialize_params(params) -> list[dict[str, Any]]:
   keys: list = []
 
@@ -129,6 +135,7 @@ def initialize_params(params) -> list[dict[str, Any]]:
     "TeslaCoopSteering",
     "TeslaMadsScreenButton",
     "TeslaTurnSignalTest",
+    "HighwayLaneChange",
   ])
 
   # toyota
