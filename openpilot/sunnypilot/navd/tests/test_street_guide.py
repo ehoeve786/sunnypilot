@@ -220,8 +220,33 @@ class TestStreetGuide(OpenpilotTestCase):
     self.assertEqual(self.usual(city), ['left;through', 'through;right'])
 
   def test_no_usual_arrows_where_the_street_ends(self):
+    boulevard = [way(2, 'Boulevard', [(-1, 1), (0, 1), (1, 1)], oneway='yes'), way(3, 'Boulevard', [(1, 1.05), (0, 1.05), (-1, 1.05)], oneway='yes')]
+    city = City([way(1, 'Main Street', [(0, 0), (0, 1), (0, 1.05)], lanes='4'), *boulevard, sign(9, 'traffic_signals', 0, 1)])
+    self.assertEqual(self.usual(city), [UNKNOWN] * 2)
     city = City([way(1, 'Main Street', [(0, 0), (0, 1)], lanes='4'), way(2, 'Cross Street', [(-1, 1), (0, 1), (1, 1)]), sign(9, 'traffic_signals', 0, 1)])
     self.assertEqual(self.usual(city), [UNKNOWN] * 2)
+
+  def test_far_from_the_turn(self):
+    # lanes that go straight on aren't the ones to be in
+    city = City([way(1, 'Main Street', [(0, 0), (0, 3), (0, 4)], **{'turn:lanes:forward': 'left||'}), way(2, 'Cross Street', [(-1, 3), (0, 3), (1, 3)]),
+                 sign(9, 'traffic_signals', 0, 3)])
+    shown = [guidance for guidance in self.drive((0, 0.2), (0, 2.9), (-0.8, 3), city) if guidance is not None]
+    self.assertEqual((shown[0].turn, shown[0].lanes, shown[0].target), (STRAIGHT, ['left', '', ''], set()))
+    self.assertEqual((shown[-1].turn, shown[-1].target), (LEFT, {0}))
+
+  def test_turn_goes_before_a_light_where_any_lane_will_do(self):
+    city = City([way(1, 'Main Street', [(0, 0), (0, 1), (0, 1.5), (0, 3)], **{'turn:lanes:forward': 'through|through;right'}),
+                 way(2, 'Near Street', [(0, 1), (1, 1)]), way(3, 'Far Street', [(0, 1.5), (1, 1.5)]), sign(9, 'traffic_signals', 0, 1)])
+    last = self.drive((0, 0.2), (0, 0.9), (0.8, 1.5), city)[-1]
+    assert last is not None
+    self.assertEqual((last.street, last.turn, last.target), ('Far Street', RIGHT, {1}))
+
+  def test_usual_arrows_at_a_slip_lane(self):
+    city = City([way(1, 'Main Street', [(0, 0), (0, 1), (0, 2)], lanes='4'), way(2, '', [(0, 1), (0.1, 1.3)], oneway='yes', highway='secondary_link'),
+                 way(3, 'Cross Street', [(0.1, 1.3), (1.5, 1.3)])])
+    last = self.drive((0, 0.2), (0, 0.9), (1.2, 1.3), city)[-1]
+    assert last is not None
+    self.assertEqual((last.turn, last.target, last.usual), (RIGHT, {1}, ['through', 'through;right']))
 
   def test_next_light_first(self):
     # the one after it has arrows on the map
@@ -231,6 +256,12 @@ class TestStreetGuide(OpenpilotTestCase):
     shown = self.drive((0, 0.2), (0, 0.9), city=city)
     streets = [guidance.street for guidance in shown if guidance is not None and guidance.street]
     self.assertEqual(list(dict.fromkeys(streets)), ['Near Street', 'Far Street'])
+
+  def test_far_from_a_light_that_leaves_lanes_open(self):
+    city = City([way(1, 'Main Street', [(0, 0), (0, 3), (0, 5)], lanes='3', oneway='yes'), way(2, 'Cross Street', [(-1, 3), (0, 3), (1, 3)]),
+                 sign(9, 'traffic_signals', 0, 3)])
+    self.assertEqual(self.usual(city, 0.2, 1.8), ['through'] * 3)
+    self.assertEqual(self.usual(city, 1.2, 2.5), [UNKNOWN, 'through', UNKNOWN])
 
   def test_between_lights(self):
     main = way(1, 'Main Street', [(0, 0), (0, 2)], lanes='4')

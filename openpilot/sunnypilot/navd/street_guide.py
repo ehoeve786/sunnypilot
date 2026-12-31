@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from openpilot.sunnypilot.navd.highway_map import angle_diff
-from openpilot.sunnypilot.navd.lane_arrows import BUS, LEFT, RIGHT, STRAIGHT, UNKNOWN, lanes_to
+from openpilot.sunnypilot.navd.lane_arrows import BUS, LEFT, RIGHT, STRAIGHT, UNKNOWN, goes, lanes_to
 from openpilot.sunnypilot.navd.street_map import LIGHT, SECONDARY, STOP, TURN, U_TURN, StreetMap, StreetMatch
 
 MIN_MATCH_SPEED = 3.0  # m/s, below it the GPS bearing means nothing
@@ -25,7 +25,8 @@ RAMP_DISTANCE = 600.0  # m to the street that one without a name leads to
 KEEP_NAME_DISTANCE = 100.0  # m the last street still shows without a clear position, if the car doesn't turn off
 
 SIGN_DISTANCE = 1000.0  # m
-ARROWS_DISTANCE = 200.0  # m before a light or sign where its arrows on the map show even if the street has other lanes until then
+ARROWS_DISTANCE = 200.0  # m before a light or sign where its arrows on the map show even if the street has other lanes until then,
+                         # and that a street has to go on for its lanes to go straight
 TURN_DISTANCE = 200.0  # m, or more when it's fast
 TURN_TIME = 18.0  # s
 NEXT_TURN_DISTANCE = 200.0  # m from one turn to the next that matters for the lane
@@ -251,7 +252,7 @@ class StreetGuide:
     return self.map.turns(before[0]) if len(before) == 1 else []
 
   def _ways_on(self, street: int) -> set[int]:
-    """The sides that the allowed ways on from a junction go to. Streets inside of it lead to more of them."""
+    """The sides that the allowed ways on from a junction go to, past the streets inside of it."""
     heading = self.map.heading_out[street]
     ways = set()
     found = {street}
@@ -262,13 +263,11 @@ class StreetGuide:
         if onto in found or abs(angle) > U_TURN:
           continue
         found.add(onto)
-        side = STRAIGHT if abs(angle) < TURN else LEFT if angle < 0 else RIGHT
         length = inside + self.map.length[onto]
-        if length < JUNCTION_LENGTH and len(self.map.out[self.map.end[onto]]) > 1:
+        if self.map.is_slip_lane(onto) or (length < JUNCTION_LENGTH and len(self.map.out[self.map.end[onto]]) > 1):
           queue.append((onto, length))
-          if side != STRAIGHT or self.map.name[onto] != self.map.name[street]:
-            continue
-        ways.add(side)
+        else:
+          ways.add(STRAIGHT if abs(angle) < MIN_TURN else LEFT if angle < 0 else RIGHT)
     return ways
 
   def _usual_arrows(self, street: int) -> list[str]:
@@ -285,15 +284,17 @@ class StreetGuide:
     return self._without_buses(street, arrows)
 
   def _arrows_between_signs(self, street: int, along: float) -> list[str]:
-    """All lanes go straight on, unless the street ends soon."""
+    """All lanes go straight on, unless the street ends soon. The outer ones of a one-way street may just turn at a light or sign close by."""
     count = self.map.lanes[street]
-    ahead = self._straight_on(street, along + ARROWS_DISTANCE)
-    if sum(self.map.length[e] for e in ahead) < along + ARROWS_DISTANCE:
-      return [UNKNOWN] * count
     arrows = ['through'] * count
-    if count and self.map.is_oneway(street) and any(self.map.signs[e] & (LIGHT | STOP) for e in ahead):
-      arrows[0] = arrows[-1] = UNKNOWN
-    return self._without_buses(street, arrows)
+    distance = -along
+    for edge in self._straight_on(street, ARROWS_DISTANCE):
+      distance += self.map.length[edge]
+      if distance >= ARROWS_DISTANCE:
+        return self._without_buses(street, arrows)
+      if count and self.map.is_oneway(street) and self.map.signs[edge] & (LIGHT | STOP):
+        arrows[0] = arrows[-1] = UNKNOWN
+    return [UNKNOWN] * count
 
   def _without_buses(self, street: int, arrows: list[str]) -> list[str]:
     buses = self.map.bus_lanes(street)
@@ -311,7 +312,7 @@ class StreetGuide:
 
   def _straight_on(self, street: int, reach: float) -> list[int]:
     path = [street]
-    distance = self.map.length[street]
+    distance = 0.0  # past the end of the street
     while distance < reach:
       onto = self.map.straight_on(path[-1])
       if onto is None or onto in path:
@@ -365,70 +366,74 @@ class StreetGuide:
     return result
 
   def _at_junction(self, path: list[int], along: float, turns: list[Turn], reach: float) -> StreetGuidance | None:
-    """The lanes for the next turn, light or sign, or None when they're the same as here until then."""
+    """The lanes for the next turn, light or sign, or None to show the ones of this street."""
     on_route = self.route is not None and path[0] in self.route
     turn = turns[0] if turns else None
+    turn_distance = sum(self.map.length[e] for e in path[:turn.approach + 1]) - along if turn is not None else math.inf
+    turning = turn_distance <= reach
     distance = -along
     last_sign = -math.inf
-    for i, edge in enumerate(path):
+    for i, edge in enumerate(path if turn is None else path[:turn.approach + 1]):
       distance += self.map.length[edge]
       if distance > SIGN_DISTANCE:
         break
-      if turn is not None and i == turn.approach and distance <= reach:
+      if turning and turn is not None and i == turn.approach:
         return self._at_turn(path, turns, distance, i)
       if self.map.signs[edge] & (LIGHT | STOP) and distance - last_sign > JUNCTION_LENGTH:
         last_sign = distance
-        to_turn = sum(self.map.length[e] for e in path[i + 1:turn.approach + 1]) if turn is not None else math.inf
-        turning = distance + to_turn <= reach
-        if turning and to_turn < JUNCTION_LENGTH:  # the cross street has two carriageways and the turn is onto the second one
+        before_turn = turn_distance - distance >= JUNCTION_LENGTH
+        if turning and not before_turn:  # the cross street has two carriageways and the turn is onto the second one
           return self._at_turn(path, turns, distance, i)
         result = self._at_sign(path, i, distance)
-        if turn is not None and turning and self._is_certain(path, turn.exit):
-          if result is None or result.usual:
+        if turning and turn is not None and self._is_certain(path, turn.exit):
+          if result is None or result.usual or all(goes(lane, STRAIGHT) for lane in result.lanes):
             continue  # the lanes for the turn matter more
           result.next_turn = turn.side
         elif result is None and self.map.lanes[edge] < 2:
           continue
-        if result is not None and on_route and self._is_certain(path, i + 1):
+        if result is not None and on_route and before_turn and self._is_certain(path, i + 1):
           result.target = lanes_to(result.lanes, STRAIGHT)
         return result
-      if turn is not None and i == turn.approach:
-        break
     return None
 
   def _at_sign(self, path: list[int], i: int, distance: float) -> StreetGuidance | None:
     """The lanes when going straight on. Usual arrows and far away ones only show if the street has the same lanes all the way there."""
     edge = path[i]
     lanes = self._lanes(path, i)
+    count = len(lanes) or self.map.lanes[edge]
+    crossing = self._crossing(edge)
+    if count < 2 or (lanes and not lanes_to(lanes, STRAIGHT)) or not (crossing or self.map.signs[edge] & LIGHT):
+      return None
+    far = distance > ARROWS_DISTANCE
+    if (far or not lanes) and any(self.map.lanes[e] != count or self.map.turns(e) not in ([], lanes) for e in path[:i + 1]):
+      return None
     usual = [] if lanes else self._usual_arrows(edge)
-    count = len(lanes or usual)
-    if count < 2 or (lanes and not lanes_to(lanes, STRAIGHT)):
-      return None
-    same = all(self.map.lanes[e] == count and self.map.turns(e) in ([], lanes) for e in path[:i + 1])
-    if (usual or distance > ARROWS_DISTANCE) and not same:
-      return None
-    return StreetGuidance(self._crossing(edge), distance, edge, lanes=lanes or [UNKNOWN] * count, usual=usual)
+    if far and UNKNOWN in usual:
+      return None  # all lanes go straight on until it's closer
+    return StreetGuidance(crossing, distance, edge, lanes=lanes or [UNKNOWN] * count, usual=usual)
 
   def _at_turn(self, path: list[int], turns: list[Turn], distance: float, before: int) -> StreetGuidance | None:
     """The lanes for the next turn, on the last street before that junction."""
     turn = turns[0]
     edge = path[before]
-    lanes = self._lanes(path, before)
     if not self._is_certain(path, turn.exit):
       # the car's route may go on here
       return self._at_sign(path, before, distance) if self.map.signs[edge] & (LIGHT | STOP) else None
+    lanes = self._lanes(path, before)
     target = lanes_to(lanes, turn.side)
-    usual = [] if lanes else self._usual_arrows(edge)
+    usual = []
     if not lanes:
       count = self.map.lanes[edge]
       if count == 1 or (count == 0 and self.map.rank(edge) > SECONDARY):
         return None  # just one lane to turn from
       lanes = [UNKNOWN] * count
+      usual = self._usual_arrows(edge)
     elif len(lanes) == 1:
       return None
     if not target:
       outward = range(len(lanes)) if turn.side == LEFT else range(len(lanes) - 1, -1, -1)
       target = set([i for i in outward if lanes[i] != BUS][:1])
+    usual = [UNKNOWN if lane in target and not goes(arrow, turn.side) else arrow for lane, arrow in enumerate(usual)]
     result = StreetGuidance(self.map.street_name(path[turn.exit]), distance, edge, turn.side, lanes, target, usual=usual)
     if len(turns) > 1:
       between = sum(self.map.length[e] for e in path[turn.exit:turns[1].approach + 1])
