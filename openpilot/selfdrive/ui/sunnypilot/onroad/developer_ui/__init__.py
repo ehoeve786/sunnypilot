@@ -47,10 +47,6 @@ def get_bottom_dev_ui_offset():
   return 0
 
 
-def get_right_dev_ui_offset():
-  return 180 if ui_state.developer_ui in (DeveloperUiState.RIGHT, DeveloperUiState.BOTH) else 0
-
-
 class DeveloperUiState(IntEnum):
   OFF = 0
   BOTTOM = 1
