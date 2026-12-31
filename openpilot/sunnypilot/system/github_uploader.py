@@ -4,6 +4,7 @@
 import hashlib
 import os
 import re
+import stat
 import time
 from collections import Counter
 from datetime import UTC, datetime
@@ -48,34 +49,33 @@ class Interrupted(Exception):
   """The file may not go on: the network changed, or the login."""
 
 
-def is_sent(path):
-  """A crash log may grow after it was sent, so the mark is the time it was changed last."""
-  return getxattr(path, SENT_ATTR) == str(os.stat(path).st_mtime_ns).encode()
-
-
-def is_other(folder):
-  return folder == Paths.crash_log_root() or os.path.basename(folder) in ('boot', 'crash')
-
-
 def waiting(params):
   """The finished files that aren't on GitHub yet: rlogs, qlogs, startup and crash logs, then video, each oldest first."""
-  if not params.get_bool("GithubUploads") or not github_login.load():
+  if not params.get_bool("GithubUploads") or not github_login.load().get('token'):
     return []
   root = Paths.log_root()
   wanted = {name: [] for name in (*LOGS, OTHER, *VIDEO[params.get("GithubUploadVideo", return_default=True)])}
   for folder in (Paths.crash_log_root(), *(os.path.join(root, d) for d in listdir_by_creation(root))):
+    is_other = folder == Paths.crash_log_root() or os.path.basename(folder) in ('boot', 'crash')
     try:
       names = sorted(os.listdir(folder))
       if any(name.endswith('.lock') for name in names):
         continue
       for name in names:
-        files = wanted.get(OTHER if is_other(folder) else name)
+        files = wanted.get(OTHER if is_other else name)
+        if files is None:
+          continue
         path = os.path.join(folder, name)
-        if files is not None and os.path.isfile(path) and os.path.getsize(path) and not is_sent(path):
+        st = os.stat(path)
+        if stat.S_ISREG(st.st_mode) and st.st_size and getxattr(path, SENT_ATTR) != sent_mark(st):
           files.append(path)
     except OSError:  # none yet, or just deleted
       pass
   return [path for paths in wanted.values() for path in paths]
+
+
+def sent_mark(st):
+  return str(st.st_mtime_ns).encode()  # a crash log may grow after it was sent
 
 
 def asset_name(path, changed):
@@ -102,7 +102,7 @@ class Body:
   """A file as a request's body. Hashes what is sent, slows down while driving, and stops when it may not go on."""
   def __init__(self, f, uploader):
     self.f = f
-    self.size = os.fstat(f.fileno()).st_size
+    self.size = self.left = os.fstat(f.fileno()).st_size
     self.uploader = uploader
     self.sha256 = hashlib.sha256()
     self.next_check = 0.0
@@ -118,7 +118,11 @@ class Body:
         raise Interrupted
       self.driving = not self.uploader.params.get_bool("IsOffroad")
       self.next_check = now + CHECK_PERIOD
-    data = self.f.read(size)
+    try:
+      data = self.f.read(self.left if size < 0 else min(size, self.left))
+    except OSError as e:  # not a network error, as requests would take it for
+      raise GithubError("A file can't be read") from e
+    self.left -= len(data)
     self.sha256.update(data)
     if self.driving:
       time.sleep(len(data) / DRIVING_RATE)
@@ -153,20 +157,8 @@ class Uploader:
       return False
     return self.params.get_bool("GithubUploadMetered") or not metered(device_state)
 
-  def request(self, method, url, ok=(200,), **kwargs):
-    r = self.session.request(method, url, timeout=(10, 60), **kwargs)
-    if r.status_code in ok:
-      return r
-    cloudlog.warning(f"github_uploader: {method} {url} {r.status_code} {r.text[:500]}")
-    if r.status_code == 401:
-      raise GithubError("GitHub refused the login")
-    if r.status_code in (403, 429):
-      if r.status_code == 429 or 'Retry-After' in r.headers or 'rate limit' in r.text.lower():
-        raise GithubError("GitHub asked to wait", wait=float(r.headers.get('Retry-After', 60)))
-      raise GithubError("GitHub doesn't allow the upload")
-    if r.status_code == 404:
-      raise GithubError("The repository can't be opened")
-    raise GithubError(f"GitHub error {r.status_code}")
+  def request(self, method, url, **kwargs):
+    return github_login.request(self.session, method, url, **kwargs)
 
   def load_release(self, day):
     """Finds or makes the release with room for this day's files, and what is on GitHub already."""
@@ -228,12 +220,14 @@ class Uploader:
         if r.status_code != 201:
           cloudlog.error(f"github_uploader: {name} refused: {r.status_code} {r.text[:500]}")
           raise GithubError("GitHub refused a file")
-        if r.json()['digest'] != f'sha256:{body.sha256.hexdigest()}':
+        asset = r.json()
+        if asset['digest'] != f'sha256:{body.sha256.hexdigest()}':
           raise GithubError("A file arrived damaged")
+        self.assets[name] = asset['id'], asset['digest']
         self.room -= 1
       self.day = day
 
-    setxattr(path, SENT_ATTR, str(st.st_mtime_ns).encode())
+    setxattr(path, SENT_ATTR, sent_mark(st))
 
   def backoff(self, longest):
     self.failures = min(self.failures + 1, 10)
@@ -241,8 +235,8 @@ class Uploader:
 
   def step(self, login):
     """Uploads a file. Returns how long to wait before the next one."""
-    if not login:
-      self.show("Not signed in")
+    if not login.get('token'):
+      self.show("Sign in again" if login else "Not signed in")
       return IDLE_WAIT
     unsent = waiting(self.params)
     files = [f for f in unsent if self.attempts[f] < ATTEMPTS]
@@ -263,8 +257,10 @@ class Uploader:
       self.use(login)
       self.day = None
     try:
-      self.upload(min(files, key=lambda f: self.attempts[f]))  # one that keeps failing doesn't hold up the rest
+      path = min(files, key=lambda f: self.attempts[f])  # one that keeps failing doesn't hold up the rest
+      self.upload(path)
     except Interrupted:
+      self.attempts[path] -= 1
       return 0.0
     except requests.RequestException:
       cloudlog.exception("github_uploader: no answer")
@@ -273,8 +269,10 @@ class Uploader:
     except GithubError as e:
       self.show(str(e))
       return max(e.wait, self.backoff(MAX_WAIT))
-    except FileNotFoundError:  # the deleter was first
-      return 0.0
+    except OSError:  # the deleter was first, or it isn't ours
+      cloudlog.exception("github_uploader: can't read or mark a file")
+      self.attempts[path] += 1
+      return GAP
     self.failures = 0
     return GAP
 

@@ -227,6 +227,7 @@ class TestGithubUploader(OpenpilotTestCase):
     for how in ('cut_off', 'lose_reply'):
       self.github.assets.clear()
       self.attrs.clear()
+      self.uploader.day = None
       xattr_cache._cached_attributes.clear()
       setattr(self.github, how, True)
       assert self.uploader.step(github_login.load()) == 2 * github_uploader.IDLE_WAIT and self.status() == "No answer from GitHub"
@@ -264,7 +265,24 @@ class TestGithubUploader(OpenpilotTestCase):
     f = self.segment(1, ['rlog.zst']) / 'rlog.zst'
     with mock.patch.object(github_uploader, 'waiting', return_value=[str(f)]):
       f.unlink()
-      assert self.uploader.step(github_login.load()) == 0.0
+      assert self.uploader.step(github_login.load()) == github_uploader.GAP
+
+  def test_a_file_that_cant_be_marked_doesnt_hold_up_the_rest(self):
+    self.segment(1, ['rlog.zst'])
+    self.segment(2, ['rlog.zst'])
+    mark = xattr_cache._setxattr
+    with mock.patch.object(xattr_cache, '_setxattr', side_effect=lambda path, *args: mark(path, *args) if '00000002' in path else open('/nonexistent')):
+      for _ in range(3):
+        self.uploader.step(github_login.load())
+    assert sorted(self.on_github()) == ['1 rlog.zst', '2 rlog.zst'] and len(self.attrs) == 1
+
+  def test_a_file_that_grows_on_the_way_is_sent_as_it_was(self):
+    f = self.segment(1, ['rlog.zst']) / 'rlog.zst'
+    size = f.stat().st_size
+    self.metered.side_effect = lambda device_state: f.open('a').write("more") == 0
+    self.params.put_bool("GithubUploadMetered", False, block=True)
+    self.uploader.step(github_login.load())
+    assert self.uploader.failures == 0 and self.on_github() == ['1 rlog.zst'] and f.stat().st_size > size
 
   def test_waits_as_long_as_github_asks(self):
     self.segment(1)
@@ -285,7 +303,9 @@ class TestGithubUploader(OpenpilotTestCase):
     assert self.status() == "Not signed in" and not self.github.requests
     self.github.token = self.github.refresh_token = 'other'
     self.uploader.step(LOGIN)
-    assert self.status() == "Sign in to GitHub again" and github_login.load() == {}
+    assert self.status() == "Sign in to GitHub again" and github_login.load() == {'repo': LOGIN['repo']}
+    self.uploader.step(github_login.load())
+    assert self.status() == "Sign in again"
 
   def test_follows_a_renamed_repository(self):
     self.segment(1, ['rlog.zst'])

@@ -32,6 +32,8 @@ class DeveloperLayoutSP(DeveloperLayout):
     self.error_log_path = os.path.join(Paths.crash_log_root(), "error.log")
     self._is_release_branch: bool = self._is_release or ui_state.params.get_bool("IsReleaseSpBranch")
     self._is_development_branch: bool = ui_state.params.get_bool("IsTestedBranch") or ui_state.params.get_bool("IsDevelopmentBranch")
+    self._github_login: dict = {}
+    self._github_status = ""
     self._initialize_items()
 
     for item in self.items:
@@ -56,12 +58,12 @@ class DeveloperLayoutSP(DeveloperLayout):
                                                    "parked, all of its buses stay on while the app is connected."), param="CanLensBridge")
 
     self.github_uploads_toggle = toggle_item_sp(tr("GitHub Uploads"),
-                                                tr("Uploads the logs of every drive, startup and crash logs, and the video picked below to a private repository of " +
-                                                   "your GitHub account. They show where you drive: nothing is sent unless that repository is private. " +
-                                                   "An hour of driving is about 0.8 GB."), param="GithubUploads")
-    self.github_account_btn = button_item_sp(tr("GitHub Account"), lambda: tr("SIGN OUT") if github_login.load() else tr("SIGN IN"),
+                                                tr("Uploads the logs of every drive, startup and crash logs, and the video picked below to GitHub. " +
+                                                   "They show where you drive: nothing is sent unless the repository is private. " +
+                                                   "An hour of driving is about 0.9 GB."), param="GithubUploads")
+    self.github_account_btn = button_item_sp(tr("GitHub Account"), lambda: tr("SIGN OUT") if self._github_login.get("token") else tr("SIGN IN"),
                                              self._github_account_description, callback=self._on_github_account_clicked)
-    self.github_account_btn.action_item.set_value(lambda: ui_state.params.get("GithubUploadStatus") or "")
+    self.github_account_btn.action_item.set_value(lambda: self._github_status)
     self.github_video_buttons = multiple_button_item_sp(tr("GitHub Video"),
                                                         tr("Small is low resolution, about 0.14 GB an hour. Road adds the road camera, about 4.5 GB an hour. " +
                                                            "All adds the wide camera, about as much again, and the driver camera if it is recorded."),
@@ -78,10 +80,9 @@ class DeveloperLayoutSP(DeveloperLayout):
                         self.github_uploads_toggle, self.github_account_btn, self.github_video_buttons, self.github_metered_toggle,
                         self.prebuilt_toggle, self.error_log_btn,]
 
-  @staticmethod
-  def _github_account_description():
-    if repo := github_login.load().get('repo'):
-      return tr("Drives go to {}. The login is kept on this device, readable to anyone with SSH access.").format(repo)
+  def _github_account_description(self):
+    if self._github_login.get("token"):
+      return tr("Drives go to {}. The login is kept on this device, readable to anyone with SSH access.").format(self._github_login["repo"])
     return tr("Scan a QR code with your phone to sign in. A private repository for your drives is made for you.")
 
   @staticmethod
@@ -90,7 +91,7 @@ class DeveloperLayoutSP(DeveloperLayout):
       if result == DialogResult.CONFIRM:
         github_login.sign_out()
 
-    if github_login.load():
+    if github_login.load().get('token'):
       gui_app.push_widget(ConfirmDialog(tr("Sign out of GitHub? Uploads stop until you sign in again."), tr("Sign out"), callback=sign_out))
     else:
       gui_app.push_widget(GithubSignIn())
@@ -143,7 +144,9 @@ class DeveloperLayoutSP(DeveloperLayout):
       self.prebuilt_toggle.set_description(tr("Quickboot mode requires updates to be disabled.<br>Enable 'Disable Updates' in the Software panel first."))
 
     github_uploads = ui_state.params.get_bool("GithubUploads")
-    self.github_account_btn.set_visible(github_uploads or bool(github_login.load()))
+    self._github_login = github_login.load()
+    self._github_status = ui_state.params.get("GithubUploadStatus") or "" if github_uploads else ""
+    self.github_account_btn.set_visible(github_uploads or bool(self._github_login))
     self.github_video_buttons.set_visible(github_uploads)
     self.github_metered_toggle.set_visible(github_uploads)
 

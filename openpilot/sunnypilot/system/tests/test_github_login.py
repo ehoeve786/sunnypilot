@@ -23,7 +23,8 @@ class TestGithubLogin(OpenpilotTestCase):
     self.waits, self.cancel_after = [], float('inf')
     self.installations = [('someorg', 'all'), ('me', 'selected')]
     self.repos: dict[str, bool | None] = {}  # name: private, None when the app can't see it
-    self.created = []
+    self.created: list[str] = []
+    self.drops = 0
 
   def sign_in(self, *answers):
     """Runs a sign-in with these answers from the login pages."""
@@ -43,6 +44,9 @@ class TestGithubLogin(OpenpilotTestCase):
     return s
 
   def request(self, method, path, ok=(200,), json=None, params=None):
+    if self.drops:
+      self.drops -= 1
+      raise requests.ConnectionError
     json = json or {}
     if path == '/user':
       code, body = 200, {'login': 'me'}
@@ -97,6 +101,11 @@ class TestGithubLogin(OpenpilotTestCase):
       self.installations = installations
       s = self.sign_in(CODE, TOKENS)
       assert hint in s.hint and not self.created and github_login.load() == {}
+
+  def test_goes_on_after_the_link_dropped(self):
+    self.drops = 2
+    s = self.sign_in(CODE, TOKENS)
+    assert s.repo == 'me/comma-drives' and self.waits == [5, 5, 5]
 
   def test_picks_a_repository(self):
     self.repos = {'comma-drives': True}  # made by an earlier sign-in

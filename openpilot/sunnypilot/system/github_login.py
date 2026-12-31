@@ -11,8 +11,8 @@ import requests
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.utils import atomic_write
 
-APP = 'ehoeve786-drive-logs'
-CLIENT_ID = ''
+APP = 'comma-drive-logs'
+CLIENT_ID = 'Iv23liyhew4A3kDvcgvl'  # not a secret
 INSTALL_URL = f'https://github.com/apps/{APP}/installations/new'  # sends them on to CODE_URL
 CODE_URL = 'github.com/login/device'
 LOGIN_API = 'https://github.com/login'
@@ -31,8 +31,26 @@ class GithubError(Exception):
     self.wait = wait
 
 
+def request(session, method, url, ok=(200,), **kwargs):
+  r = session.request(method, url, timeout=TIMEOUT, **kwargs)
+  if r.status_code in ok:
+    return r
+  cloudlog.warning(f"github: {method} {url} {r.status_code} {r.text[:500]}")
+  if r.status_code >= 500:
+    r.raise_for_status()
+  if r.status_code == 401:
+    raise GithubError("GitHub refused the login")
+  if r.status_code in (403, 429):
+    if r.status_code == 429 or 'Retry-After' in r.headers or 'rate limit' in r.text.lower():
+      raise GithubError("GitHub asked to wait", wait=float(r.headers.get('Retry-After', 60)))
+    raise GithubError("GitHub doesn't allow it")
+  if r.status_code == 404:
+    raise GithubError("The repository can't be opened")
+  raise GithubError(f"GitHub error {r.status_code}")
+
+
 def load():
-  """The saved login: token, refresh_token and repo. Empty when signed out."""
+  """The saved login: token, refresh_token and repo. Only the repo once it lapsed, empty when signed out."""
   try:
     with open(FILE) as f:
       return json.load(f)
@@ -55,11 +73,7 @@ def sign_out():
 
 def ask(path, **data):
   """A question to GitHub's login pages. These answer an error with a 200 too."""
-  answer = requests.post(LOGIN_API + path, data={'client_id': CLIENT_ID, **data}, headers={'Accept': 'application/json'}, timeout=TIMEOUT)
-  try:
-    return answer.json()
-  except ValueError:
-    raise GithubError(f"GitHub error {answer.status_code}") from None
+  return requests.post(LOGIN_API + path, data={'client_id': CLIENT_ID, **data}, headers={'Accept': 'application/json'}, timeout=TIMEOUT).json()
 
 
 def renew(login):
@@ -68,7 +82,7 @@ def renew(login):
   if 'access_token' not in answer:
     cloudlog.error(f"github_login: not renewed: {answer.get('error')}")
     if answer.get('error') == 'bad_refresh_token':
-      sign_out()
+      save({'repo': login['repo']})
     raise GithubError("Sign in to GitHub again")
   new = login | {'token': answer['access_token'], 'refresh_token': answer['refresh_token']}
   if load() == login:  # not signed out meanwhile
@@ -85,7 +99,6 @@ class SignIn(threading.Thread):
     self.hint = ''
     self.repo = ''
     self.others = []  # what else the app may write to
-    self.installation = 0
     self.error = ''
     self.session = requests.Session()
     self.session.headers.update(HEADERS)
@@ -99,17 +112,8 @@ class SignIn(threading.Thread):
         return
       self.code = ''
       self.session.headers['Authorization'] = f"Bearer {tokens['access_token']}"
-      user = self.request('GET', '/user').json()['login']
-      while not self.installed(user):
-        if self.canceled.wait(CHECK_PERIOD):
-          return
-      self.hint = "Making the repository"
-      repo = self.make_repo(user)
-      if not self.canceled.is_set():
-        repos = self.request('GET', f'/user/installations/{self.installation}/repositories', params={'per_page': 100}).json()['repositories']
-        self.others = [r['full_name'] for r in repos if r['full_name'] != repo]
-        save({'token': tokens['access_token'], 'refresh_token': tokens['refresh_token'], 'repo': repo})
-        self.repo = repo
+      while not self.set_up(tokens) and not self.canceled.wait(CHECK_PERIOD):
+        pass
     except GithubError as e:
       self.error = str(e)
     except requests.RequestException:
@@ -118,6 +122,30 @@ class SignIn(threading.Thread):
     except Exception:
       cloudlog.exception("github_login failed")
       self.error = "Signing in to GitHub failed."
+
+  def set_up(self, tokens):
+    """Finds the app's installation, makes the repository and saves the login. False when it has to be tried again."""
+    try:
+      user = self.request('GET', '/user').json()['login']
+      installations = self.request('GET', '/user/installations', params={'per_page': 100}).json()['installations']
+      mine = [i for i in installations if i['account']['login'] == user]
+      if not mine:
+        self.hint = "The app isn't installed yet. Scan the QR code and tap Install."
+        return False
+      if mine[0]['repository_selection'] != 'selected':
+        self.hint = "The app may use all your repositories. Scan again and pick Only select repositories."
+        return False
+      self.hint = "Making the repository"
+      repo = self.make_repo(user)
+      repos = self.request('GET', f"/user/installations/{mine[0]['id']}/repositories", params={'per_page': 100}).json()['repositories']
+    except requests.RequestException:  # the hotspot may drop while the phone is in use
+      self.hint = "No answer from GitHub, trying again"
+      return False
+    if not self.canceled.is_set():
+      save({'token': tokens['access_token'], 'refresh_token': tokens['refresh_token'], 'repo': repo})
+      self.others = [r['full_name'] for r in repos if r['full_name'] != repo]
+      self.repo = repo
+    return True
 
   def get_tokens(self):
     """Shows a code and waits for it to be typed in. None once it's too old."""
@@ -130,7 +158,7 @@ class SignIn(threading.Thread):
     while time.monotonic() < until and not self.canceled.wait(interval):
       try:
         tokens = ask('/oauth/access_token', device_code=answer['device_code'], grant_type='urn:ietf:params:oauth:grant-type:device_code')
-      except requests.RequestException:  # the hotspot may drop while the phone is in use
+      except requests.RequestException:
         continue
       if 'access_token' in tokens:
         return tokens
@@ -146,23 +174,8 @@ class SignIn(threading.Thread):
         raise GithubError("GitHub refused to sign this device in.")
     return None
 
-  def request(self, method, path, ok=(200,), **kwargs):
-    r = self.session.request(method, API + path, timeout=TIMEOUT, **kwargs)
-    if r.status_code not in ok:
-      cloudlog.error(f"github_login: {method} {path} {r.status_code} {r.text[:500]}")
-      raise GithubError(f"GitHub error {r.status_code}")
-    return r
-
-  def installed(self, user):
-    for installation in self.request('GET', '/user/installations', params={'per_page': 100}).json()['installations']:
-      if installation['account']['login'] == user:
-        if installation['repository_selection'] == 'selected':
-          self.installation = installation['id']
-          return True
-        self.hint = "The app may use all your repositories. Scan again and pick Only select repositories."
-        return False
-    self.hint = "The app isn't installed yet. Scan the QR code and tap Install."
-    return False
+  def request(self, method, path, **kwargs):
+    return request(self.session, method, API + path, **kwargs)
 
   def make_repo(self, user):
     for name in (REPO, *(f'{REPO}-{n}' for n in range(2, 10))):
