@@ -196,8 +196,10 @@ class StreetGuide:
   def _is_bend(self, edge: int, onto: int) -> bool:
     """The road itself turns, so any lane will do."""
     others = [e for e, _ in self.map.following(edge) if e != onto]
+    if not others:
+      return not self.map.signs[edge] & LIGHT  # at a light it's a junction where the other ways are closed
     same = self.map.name[onto] == self.map.name[edge] and self.map.rank(onto) == self.map.rank(edge)
-    return not others or (same and all(self.map.rank(e) > self.map.rank(edge) for e in others))
+    return same and all(self.map.rank(e) > self.map.rank(edge) for e in others)
 
   def _is_certain(self, path: list[int], end: int) -> bool:
     """Leaving the path anywhere before a street on it would take longer, so the car's own route most likely goes there too."""

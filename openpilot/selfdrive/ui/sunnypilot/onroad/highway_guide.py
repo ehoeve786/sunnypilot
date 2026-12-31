@@ -8,7 +8,6 @@ import raylib_nb as rl
 
 from openpilot.common.constants import CV
 from openpilot.selfdrive.ui.onroad.hud_renderer import COLORS
-from openpilot.selfdrive.ui.sunnypilot.onroad.developer_ui import get_right_dev_ui_offset
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.multilang import tr
@@ -16,10 +15,8 @@ from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.label import gui_label
 
+PANEL_X, PANEL_Y = 46, 270  # below the speed limit, where the car's mirror doesn't cover the screen
 PANEL_WIDTH, PANEL_HEIGHT = 620, 250
-MIN_WIDTH = 500
-CENTER_WIDTH = 240  # right of the middle, for the speed and the turn signals
-MARGIN = 60
 PADDING = 28
 LANE_HEIGHT = 74
 LANE_GAP = 10
@@ -48,11 +45,13 @@ def prompt_text(guide) -> str:
 
 
 class HighwayGuideRenderer(Widget):
+  """Fills the panel it's given."""
+
   def __init__(self):
     super().__init__()
     self._font_bold = gui_app.font(FontWeight.BOLD)
 
-  def _render(self, rect: rl.Rectangle):
+  def _render(self, panel: rl.Rectangle):
     sm = ui_state.sm
     if not ui_state.highway_lane_guide or not sm.alive["highwayGuideSP"] or not sm.valid["highwayGuideSP"]:
       return
@@ -60,9 +59,6 @@ class HighwayGuideRenderer(Widget):
     if guide.laneCount == 0:
       return
 
-    right = rect.width - MARGIN - get_right_dev_ui_offset()
-    panel_width = max(min(PANEL_WIDTH, right - rect.width / 2 - CENTER_WIDTH), MIN_WIDTH)
-    panel = rl.Rectangle(rect.x + right - panel_width, rect.y + 45, panel_width, PANEL_HEIGHT)
     rl.draw_rectangle_rounded(panel, 0.2, 10, COLORS.BLACK_TRANSLUCENT)
     x, y, width = panel.x + PADDING, panel.y + 18, panel.width - 2 * PADDING
 
