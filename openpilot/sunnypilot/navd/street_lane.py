@@ -2,6 +2,7 @@
 import math
 from collections import deque
 from dataclasses import dataclass
+from itertools import takewhile
 
 import numpy as np
 
@@ -14,7 +15,8 @@ EDGE_STD = 0.5  # m, on top of the model's own
 
 EVIDENCE_DISTANCE = 15.0  # m driven that count as one independent look
 FORGET_DISTANCE = 100.0  # m
-CERTAIN, HOLD = 0.95, 0.9  # probability from which the lane shows, and below which it goes away
+MIN_LOOK_DISTANCE = 5.0  # m before the first lane shows
+CERTAIN, HOLD = 0.85, 0.8  # probability from which the lane shows, and below which it goes away
 
 # when the car crosses a line, the lane center slides to one side and then swings over to the other
 SWING, SWING_START = 1.4, 0.8  # m
@@ -62,14 +64,23 @@ class Lanes:
   oneway: bool
 
   @property
+  def _bays(self) -> tuple[int, int]:
+    """Lanes that open on the left and right before the junction. They're the ones that only turn, on the left when it can't be told."""
+    extra = max(len(self.at_junction) - self.here, 0) if self.here else 0
+    left = len(list(takewhile(lambda lane: lane.startswith('left') and not goes(lane, STRAIGHT), self.at_junction)))
+    right = len(list(takewhile(lambda lane: lane == 'right', reversed(self.at_junction))))
+    if left and right:
+      right = min(max(extra - left, extra // 2), right)
+    elif right:
+      right = extra
+    return extra - right, right
+
+  @property
   def beside(self) -> tuple[np.ndarray, np.ndarray]:
-    """How many lanes are left and right of each one here. The extra ones at the junction open on the left, unless only the right one turns."""
-    count = len(self.at_junction)
-    extra = max(count - self.here, 0) if self.here else 0
-    opens_right = self.at_junction[-1] == 'right' and not self.at_junction[0].startswith('left')
-    lane = np.arange(count)
-    left, right = lane - (0 if opens_right else extra), count - 1 - lane - (extra if opens_right else 0)
-    return left.clip(0), right.clip(0)
+    """How many lanes are left and right of each one here."""
+    lane = np.arange(len(self.at_junction))
+    left, right = self._bays
+    return (lane - left).clip(0), (lane[::-1] - right).clip(0)
 
   @property
   def origin(self) -> np.ndarray:
@@ -116,11 +127,13 @@ class LaneFinder:
     self._lanes: Lanes | None = None
     self._belief = np.ones(1)
     self._centers: deque[tuple[float, float]] = deque()  # (time, center)
+    self._looked = 0.0  # m
     self._time = 0.0
     self._changed = -math.inf
 
   def reset(self):
     self._lanes = None
+    self._looked = 0.0
     self._centers.clear()
     self.lane = None
 
@@ -153,13 +166,14 @@ class LaneFinder:
 
     distance = speed * dt
     if view is not None:
+      self._looked += distance
       self._move(self._lane_change(view.center, speed))
       self._belief = probabilities(np.log(self._belief) + distance / EVIDENCE_DISTANCE * seen(lanes, view, offer))
     forget = min(distance / FORGET_DISTANCE, 1.0)
     self._belief = (1 - forget) * self._belief + forget * start
 
     best = int(self._belief.argmax())
-    if self._belief[best] >= CERTAIN:
+    if self._belief[best] >= CERTAIN and self._looked >= MIN_LOOK_DISTANCE:
       self.lane = best
     elif self.lane is not None and self._belief[self.lane] < HOLD:
       self.lane = None
