@@ -521,7 +521,17 @@ struct GpsLocationSP @0xcb9fd56c7057593a {
   fused @8 :Bool;  # false while passing the raw fix through
 }
 
-struct CustomReserved11 @0xc2243c65e0340384 {
+struct HighwayGuideSP @0xc2243c65e0340384 {
+  road @0 :Text;
+  laneCount @1 :UInt8;  # 0 when the map doesn't say
+  lane @2 :Int8;  # the car's, from the left starting at 0, -1 when unknown
+  targetLanes @3 :List(UInt8);  # that lead along the route, or to the exit shown when there is none
+  laneChanges @4 :Int8;  # to make now, negative to the left
+  prompt @5 :Bool;  # time to be in the target lanes
+  exitDistance @6 :Float32;  # m, 0 without an exit ahead
+  exitRef @7 :Text;
+  exitName @8 :Text;
+  exitOnRoute @9 :Bool;  # the exit to take
 }
 
 struct CustomReserved12 @0x9ccdc8676701b412 {

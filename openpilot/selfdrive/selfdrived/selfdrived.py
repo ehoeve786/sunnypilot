@@ -154,7 +154,7 @@ class SelfdriveD:
     self.state_machine = StateMachine()
     self.rk = Ratekeeper(100, print_delay_threshold=None)
 
-    self.ignored_processes = {'mapd', 'dashkitd', 'canlens_bridge', 'wifi_watchdog', 'github_uploader', 'bluetooth_manager'}
+    self.ignored_processes = {'mapd', 'dashkitd', 'canlens_bridge', 'wifi_watchdog', 'github_uploader', 'bluetooth_manager', 'highway_guided'}
     # some comma three with NVMe experience NVMe dropouts mid-drive that
     # cause loggerd to crash on write, so ignore it only on that platform
     nvme_expected = os.path.exists('/dev/nvme0n1') or (not os.path.isfile("/persist/comma/living-in-the-moment"))

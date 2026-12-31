@@ -44,7 +44,7 @@ class UIStateSP:
     self.is_sp_release: bool = self.params.get_bool("IsReleaseSpBranch")
     self.sm_services_ext = [
       "modelManagerSP", "selfdriveStateSP", "longitudinalPlanSP", "backupManagerSP",
-      "lateralTorqueParameters", "carStateSP", "liveMapDataSP", "carParamsSP", "lateralDelay", "modelDataV2SP"
+      "lateralTorqueParameters", "carStateSP", "liveMapDataSP", "carParamsSP", "lateralDelay", "modelDataV2SP", "highwayGuideSP"
     ]
 
     self.sunnylink_state = SunnylinkState()
@@ -65,6 +65,7 @@ class UIStateSP:
     self.onroad_brightness_timer_param: int = 0
     self.rainbow_path: bool = False
     self.road_name_toggle: bool = False
+    self.highway_lane_guide: bool = False
     self.rocket_fuel: bool = False
     self.speed_limit_mode = None
     self.standstill_timer: bool = False
@@ -153,6 +154,7 @@ class UIStateSP:
     self.onroad_brightness_timer_param = self.params.get("OnroadScreenOffTimer", return_default=True)
     self.rainbow_path = self.params.get_bool("RainbowMode")
     self.road_name_toggle = self.params.get_bool("RoadNameToggle")
+    self.highway_lane_guide = self.params.get_bool("HighwayLaneGuide")
     self.rocket_fuel = self.params.get_bool("RocketFuel")
     self.speed_limit_mode = self.params.get("SpeedLimitMode", return_default=True)
     self.standstill_timer = self.params.get_bool("StandstillTimer")

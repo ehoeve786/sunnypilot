@@ -57,6 +57,13 @@ class VisualsLayout(Widget):
            "the OSM panel to fetch the road name."),
         None,
       ),
+      "HighwayLaneGuide": (
+        lambda: tr("Highway Lane Guide (Beta)"),
+        tr("Shows your lane, the next exit and the lanes that lead to it on highways around Vancouver. " +
+           "With a destination set, it shows which lanes to be in for your exit." +
+           "<br>It never steers or changes lanes. Map data from OpenStreetMap contributors."),
+        None,
+      ),
       "GreenLightAlert": (
         lambda: tr("Green Traffic Light Alert (Beta)"),
         tr("A chime and on-screen alert will play when the traffic light you are waiting for " +
