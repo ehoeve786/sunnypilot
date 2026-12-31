@@ -160,6 +160,7 @@ class HighwayGuide:
 
   def _keeps_lanes(self, last: Edge) -> bool:
     """No lane ends between the car and the end of that road."""
+    assert self.match is not None and self.route is not None
     edge = self.match.edge
     while edge is not last:
       following = self.route[self.route.index(edge) + 1]

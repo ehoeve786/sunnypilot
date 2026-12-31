@@ -1,6 +1,8 @@
 from collections.abc import Mapping
+from typing import cast
 
 import numpy as np
+from tinygrad.device import Buffer
 from tinygrad.tensor import Tensor
 
 
@@ -13,5 +15,6 @@ def clear_desires(queues: list[Tensor], left: int) -> None:
   """left: the desire to clear with the one for the right after it.
   Written through the host mapping: a tensor op here compiles a kernel mid-drive, ~0.5 s the first time."""
   for queue in queues:
-    history = np.frombuffer(queue.uop.buffer.as_memoryview(allow_zero_copy=True), dtype=queue.dtype.fmt).reshape(queue.shape)
+    host = cast(Buffer, queue.uop.buffer).as_memoryview(allow_zero_copy=True)
+    history = np.frombuffer(host, dtype=queue.dtype.fmt).reshape(queue.shape)
     history[..., left:left + 2] = 0
