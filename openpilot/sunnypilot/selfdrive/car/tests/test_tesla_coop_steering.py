@@ -262,7 +262,7 @@ class TestTeslaEarlyRelease(OpenpilotTestCase):
       assert self.get_wait([0.5, 0.8], v_ego) == LET_GO_FRAMES
 
   def test_waits_longer_for_a_hand_that_may_still_be_turning(self):
-    for v_ego, light_wait in ((PARKING_SPEED, LIGHT_HAND_TIME_V[0]), (10., 1.15)):
+    for v_ego, light_wait in ((PARKING_SPEED, LIGHT_HAND_TIME_V[0]), (10., sum(LIGHT_HAND_TIME_V) / 2)):
       for torques, angle in (([0.2, 0.8, 0.8], 0.), ([0.8], 40.), ([-0.8], -40.)):
         assert abs(self.get_wait(torques, v_ego, angle=angle) - light_wait / DT_CTRL) < 1.5, (v_ego, torques, angle)
     # a hand that rests against the bend, or hardly at all, doesn't hold the wheel there
