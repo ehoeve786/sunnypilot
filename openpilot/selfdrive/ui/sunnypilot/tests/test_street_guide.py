@@ -11,7 +11,7 @@ import raylib_nb as rl
 
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.selfdrive.ui.sunnypilot.onroad import street_guide
-from openpilot.selfdrive.ui.sunnypilot.onroad.street_guide import StreetGuideRenderer, draw_arrow, format_distance, light_text, turn_text
+from openpilot.selfdrive.ui.sunnypilot.onroad.street_guide import StreetGuideRenderer, draw_arrow, format_distance, light_text, shorten, turn_text
 from openpilot.sunnypilot.navd.lane_arrows import BUS, LEFT, RIGHT, STRAIGHT, UNKNOWN
 
 
@@ -47,6 +47,12 @@ class TestStreetGuideRenderer(OpenpilotTestCase):
   def test_distance(self):
     self.assertEqual([format_distance(meters, True) for meters in (3, 84, 196)], ["10 m", "80 m", "200 m"])
     self.assertEqual(format_distance(100, False), "350 ft")
+
+  def test_shorten(self):
+    for street, short in (('West Georgia Street', 'West Georgia St'), ('West King Edward Avenue', 'West King Edward Ave'), ('Broadway', 'Broadway'), ('', ''),
+                          ('Place Vanier', 'Place Vanier')):
+      with self.subTest(street):
+        self.assertEqual(shorten(street), short)
 
   def test_arrows_are_filled(self):
     for lane, count in (('left', 1), ('left;through;right', 3), ('slight_right', 1), ('', 1), (BUS, 0), (UNKNOWN, 0)):

@@ -8,9 +8,7 @@ import raylib_nb as rl
 
 from openpilot.common.constants import CV
 from openpilot.selfdrive.ui.onroad.hud_renderer import COLORS
-from openpilot.selfdrive.ui.sunnypilot.onroad.developer_ui import get_right_dev_ui_offset
-from openpilot.selfdrive.ui.sunnypilot.onroad.highway_guide import (CENTER_WIDTH, LANE, LANE_GAP, LANE_HEIGHT, MARGIN, MIN_WIDTH, PADDING, PANEL_HEIGHT,
-                                                                    PANEL_WIDTH, PROMPT, TARGET)
+from openpilot.selfdrive.ui.sunnypilot.onroad.highway_guide import LANE, LANE_GAP, LANE_HEIGHT, PADDING, PROMPT, TARGET
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.navd.lane_arrows import BUS, LEFT, RIGHT, STRAIGHT, goes
 from openpilot.system.ui.lib.application import gui_app, FontWeight
@@ -20,8 +18,12 @@ from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.label import gui_label
 
 TITLE_HEIGHT, TEXT_HEIGHT = 46, 50
+DISTANCE_WIDTH = 160  # for the longest one, so the street name doesn't change on the way
 OWN_LANE_BORDER = 6
 DIMMED = rl.Color(150, 150, 150, 255)
+
+SHORT_WORDS = {'Street': 'St', 'Avenue': 'Ave', 'Road': 'Rd', 'Drive': 'Dr', 'Boulevard': 'Blvd', 'Highway': 'Hwy', 'Parkway': 'Pkwy', 'Crescent': 'Cres',
+               'Connector': 'Conn', 'Place': 'Pl'}
 
 STEM, HEAD, BRANCH = 7, 13, 17  # px, of an arrow
 
@@ -30,6 +32,11 @@ def format_distance(meters: float, is_metric: bool) -> str:
   if is_metric:
     return f"{max(round(meters / 10) * 10, 10)} m"
   return f"{max(round(meters * CV.METER_TO_FOOT / 50) * 50, 50)} ft"
+
+
+def shorten(street: str) -> str:
+  first, *others = street.split(' ')
+  return ' '.join([first] + [SHORT_WORDS.get(word, word) for word in others])
 
 
 def side_of(lanes: set[int], count: int) -> int | None:
@@ -97,6 +104,8 @@ def draw_arrow(x: float, y: float, lane: str, color: rl.Color):
 
 
 class StreetGuideRenderer(Widget):
+  """Fills the panel it's given, or less of it when the lanes aren't known."""
+
   def __init__(self):
     super().__init__()
     self._font_bold = gui_app.font(FontWeight.BOLD)
@@ -109,7 +118,7 @@ class StreetGuideRenderer(Widget):
     # the highway guide shows in the same place, see HighwayGuideRenderer
     return not (ui_state.highway_lane_guide and sm.alive["highwayGuideSP"] and sm.valid["highwayGuideSP"] and sm["highwayGuideSP"].laneCount > 0)
 
-  def _render(self, rect: rl.Rectangle):
+  def _render(self, panel: rl.Rectangle):
     if not self._is_shown():
       return
     guide = ui_state.sm["streetGuideSP"]
@@ -117,20 +126,22 @@ class StreetGuideRenderer(Widget):
     turning = guide.turn != STRAIGHT
     color = COLORS.WHITE if turning else COLORS.GREY
 
-    right = rect.width - MARGIN - get_right_dev_ui_offset()
-    panel_width = max(min(PANEL_WIDTH, right - rect.width / 2 - CENTER_WIDTH), MIN_WIDTH)
-    panel_height = PANEL_HEIGHT if lanes else PANEL_HEIGHT - LANE_HEIGHT - 16
-    panel = rl.Rectangle(rect.x + right - panel_width, rect.y + 45, panel_width, panel_height)
+    if not lanes:
+      panel = rl.Rectangle(panel.x, panel.y, panel.width, panel.height - LANE_HEIGHT - 16)
     rl.draw_rectangle_rounded(panel, 0.2, 10, COLORS.BLACK_TRANSLUCENT)
     x, y, width = panel.x + PADDING, panel.y + 18, panel.width - 2 * PADDING
 
     distance = format_distance(guide.distance, ui_state.is_metric)
     distance_width = measure_text_cached(self._font_bold, distance, TITLE_HEIGHT).x
     rl.draw_text_ex(self._font_bold, distance, rl.Vector2(x + width - distance_width, y), TITLE_HEIGHT, 0, color)
-    icon_width = 60 if turning else 0
+    icon_width = 56 if turning else 0
     if turning:
       draw_arrow(x + 20, y + 20, 'left' if guide.turn == LEFT else 'right', color)
-    gui_label(rl.Rectangle(x + icon_width, y, width - icon_width - distance_width - 20, TITLE_HEIGHT), guide.street, TITLE_HEIGHT, color, FontWeight.BOLD)
+    street_width = width - icon_width - DISTANCE_WIDTH
+    street = guide.street
+    if measure_text_cached(self._font_bold, street, TITLE_HEIGHT).x > street_width:
+      street = shorten(street)
+    gui_label(rl.Rectangle(x + icon_width, y, street_width, TITLE_HEIGHT), street, TITLE_HEIGHT, color, FontWeight.BOLD)
 
     y += 66
     if lanes:
