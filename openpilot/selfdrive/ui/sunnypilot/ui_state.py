@@ -44,7 +44,8 @@ class UIStateSP:
     self.is_sp_release: bool = self.params.get_bool("IsReleaseSpBranch")
     self.sm_services_ext = [
       "modelManagerSP", "selfdriveStateSP", "longitudinalPlanSP", "backupManagerSP",
-      "lateralTorqueParameters", "carStateSP", "liveMapDataSP", "carParamsSP", "lateralDelay", "modelDataV2SP", "highwayGuideSP"
+      "lateralTorqueParameters", "carStateSP", "liveMapDataSP", "carParamsSP", "lateralDelay", "modelDataV2SP", "highwayGuideSP",
+      "streetGuideSP"
     ]
 
     self.sunnylink_state = SunnylinkState()
@@ -157,6 +158,7 @@ class UIStateSP:
     self.onroad_brightness_timer_param = self.params.get("OnroadScreenOffTimer", return_default=True)
     self.rainbow_path = self.params.get_bool("RainbowMode")
     self.road_name_toggle = self.params.get_bool("RoadNameToggle")
+    self.city_lane_guide = self.params.get_bool("CityLaneGuide")
     self.highway_lane_guide = self.params.get_bool("HighwayLaneGuide")
     self.lane_highlight = self.params.get_bool("HighwayLaneHighlight")
     self.tesla_route_status = self.params.get("TeslaRouteStatus")

@@ -535,7 +535,14 @@ struct HighwayGuideSP @0xc2243c65e0340384 {
   highlight @10 :Bool;  # the car's lane is certain enough to color the nearest one on the road
 }
 
-struct CustomReserved12 @0x9ccdc8676701b412 {
+struct StreetGuideSP @0x9ccdc8676701b412 {
+  street @0 :Text;  # to turn onto, or the one crossed
+  distance @1 :Float32;  # m to the junction
+  turn @2 :Int8;  # -1 left, 0 straight on, 1 right
+  nextTurn @3 :Int8;  # shortly after this junction
+  lanes @4 :List(Text);  # what each is for from the left, as OpenStreetMap's turn:lanes, "?" when the map only has their number
+  targetLanes @5 :List(UInt8);  # from the left starting at 0, that go where the route does
+  lane @6 :Int8;  # the car's, from the left starting at 0, -1 when unknown
 }
 
 struct CustomReserved13 @0xcd96dafb67a082d0 {

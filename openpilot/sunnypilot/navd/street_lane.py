@@ -1,0 +1,168 @@
+"""Which of the mapped lanes at a junction the car is in, as a probability for each from the left."""
+import math
+from collections import deque
+from dataclasses import dataclass
+
+import numpy as np
+
+LANE_WIDTH = 3.1  # m
+NEAR_POINT = 4  # of the model's lines, about 3 m ahead
+MAX_MISS = 4.0  # m between a road edge and where a lane should have it
+EDGE_STD = 0.5  # m, on top of the model's own
+
+EVIDENCE_DISTANCE = 15.0  # m driven that count as one independent look
+FORGET_DISTANCE = 100.0  # m
+FORGET_NEW_LANES = 0.7  # where the lane count changes
+CERTAIN, HOLD = 0.95, 0.93  # probability from which the lane shows, and below which it goes away
+
+# when the car crosses a line, the lane center slides to one side and then swings over to the other
+SWING, SWING_START = 1.4, 0.8  # m
+SWING_TIME = 0.75  # s
+CHANGE_TIME = 1.5  # s between two lane changes
+MIN_CHANGE_SPEED = 1.5  # m/s
+
+NO_OFFER = (0, 0)  # (left, right): 1 when the car offers a lane change there, -1 when only to the other side, 0 when it can't tell
+
+# Learned from 337 pictures of 108 junctions with the lane read by eye. Pairs are for two-way and one-way streets.
+LEFTMOST, RIGHTMOST = (0.77, 1.6), (0.44, 0.53)
+LEFT_TURN_BAY = -1.41
+RIGHT_EDGE_MISS, LEFT_EDGE_MISS = -1.24, (0.0, -1.1)
+RIGHTMOST_OUTER_LINE, RIGHTMOST_LINE = -8.09, 1.4
+LEFTMOST_OUTER_LINE, LEFTMOST_LINE = (-4.07, 0.0), (1.03, 0.0)
+RIGHTMOST_OFFER, SECOND_RIGHT_OFFER = -1.2, 0.36
+LEFTMOST_OFFER, SECOND_LEFT_OFFER = (-3.67, -0.77), (0.0, -1.72)
+LEFTMOST_NO_OFFER, RIGHTMOST_NO_OFFER = (3.55, 0.0), 0.77
+
+
+@dataclass
+class View:
+  """What the driving model sees around the car."""
+  left_edge: float  # m to the side
+  right_edge: float
+  left_std: float
+  right_std: float
+  center: float  # m, the middle of the car's lane to the right of the car
+  lines: tuple[float, float, float, float]  # probabilities from the left
+
+
+def read_view(model) -> View | None:
+  if len(model.laneLines) != 4 or len(model.roadEdges) != 2:
+    return None
+  near = [line.y[NEAR_POINT] for line in model.laneLines]
+  left, right = (edge.y[NEAR_POINT] for edge in model.roadEdges)
+  return View(-left, right, *model.roadEdgeStds, (near[1] + near[2]) / 2, tuple(model.laneLineProbs))
+
+
+@dataclass(frozen=True)
+class Lanes:
+  """The lanes at a junction and on the street the car is on before it."""
+  at_junction: tuple[str, ...]  # OpenStreetMap turn:lanes
+  here: int  # 0 when the map doesn't say
+  oneway: bool
+
+  @property
+  def beside(self) -> tuple[np.ndarray, np.ndarray]:
+    """How many lanes are left and right of each one here. The extra ones at the junction open on the left, unless only the right one turns."""
+    count = len(self.at_junction)
+    extra = max(count - self.here, 0) if self.here else 0
+    opens_right = self.at_junction[-1] == 'right' and not self.at_junction[0].startswith('left')
+    lane = np.arange(count)
+    left, right = lane - (0 if opens_right else extra), count - 1 - lane - (extra if opens_right else 0)
+    return left.clip(0), right.clip(0)
+
+
+def expected(lanes: Lanes) -> np.ndarray:
+  """Log odds of each lane before anything is seen."""
+  left, right = lanes.beside
+  odds = LEFTMOST[lanes.oneway] * (left == 0) + RIGHTMOST[lanes.oneway] * (right == 0)
+  if not lanes.oneway:
+    odds += LEFT_TURN_BAY * np.array([lane.startswith('left') for lane in lanes.at_junction])
+  return odds
+
+
+def seen(lanes: Lanes, view: View, offer: tuple[int, int]) -> np.ndarray:
+  """Log odds of each lane from one look at the road."""
+  left, right = lanes.beside
+  street = lanes.oneway
+  leftmost, rightmost = left == 0, right == 0
+
+  def miss(edge: float, std: float, beside: np.ndarray) -> np.ndarray:
+    return np.minimum(np.abs(edge - (beside + 0.5) * LANE_WIDTH), MAX_MISS) / (EDGE_STD + std)
+
+  odds = RIGHT_EDGE_MISS * miss(view.right_edge, view.right_std, right) + LEFT_EDGE_MISS[street] * miss(view.left_edge, view.left_std, left)
+  far_left, near_left, near_right, far_right = view.lines
+  odds += rightmost * (RIGHTMOST_OUTER_LINE * far_right + RIGHTMOST_LINE * near_right)
+  odds += leftmost * (LEFTMOST_OUTER_LINE[street] * far_left + LEFTMOST_LINE[street] * near_left)
+  if offer == NO_OFFER:
+    return odds + leftmost * LEFTMOST_NO_OFFER[street] + rightmost * RIGHTMOST_NO_OFFER
+  odds += offer[0] * (leftmost * LEFTMOST_OFFER[street] + (left == 1) * SECOND_LEFT_OFFER[street])
+  return odds + offer[1] * (rightmost * RIGHTMOST_OFFER + (right == 1) * SECOND_RIGHT_OFFER)
+
+
+def probabilities(odds: np.ndarray) -> np.ndarray:
+  result = np.exp(odds - odds.max())
+  return result / result.sum()
+
+
+class LaneFinder:
+  def __init__(self):
+    self.lane: int | None = None  # from the left starting at 0, None when unsure
+    self._lanes: Lanes | None = None
+    self._belief = np.ones(1)
+    self._centers: deque[tuple[float, float]] = deque()  # (time, center)
+    self._time = 0.0
+    self._changed = -math.inf
+
+  def reset(self):
+    self._lanes = None
+    self._centers.clear()
+    self.lane = None
+
+  def update(self, lanes: Lanes, view: View | None, offer: tuple[int, int], speed: float, dt: float):
+    """One look on the way to a junction. Reset in between two of them."""
+    self._time += dt
+    start = probabilities(expected(lanes))
+    if self._lanes is None or len(self._lanes.at_junction) != len(lanes.at_junction):
+      self._belief = start
+      self.lane = None
+    elif self._lanes != lanes:
+      self._belief = (1 - FORGET_NEW_LANES) * self._belief + FORGET_NEW_LANES * start
+    self._lanes = lanes
+
+    distance = speed * dt
+    if view is not None:
+      self._move(self._lane_change(view.center, speed))
+      self._belief = probabilities(np.log(self._belief) + distance / EVIDENCE_DISTANCE * seen(lanes, view, offer))
+    forget = min(distance / FORGET_DISTANCE, 1.0)
+    self._belief = (1 - forget) * self._belief + forget * start
+
+    best = int(self._belief.argmax())
+    if self._belief[best] >= CERTAIN:
+      self.lane = best
+    elif self.lane is not None and self._belief[self.lane] < HOLD:
+      self.lane = None
+
+  def _lane_change(self, center: float, speed: float) -> int:
+    """1 when the car just moved one lane to the right, -1 to the left."""
+    while self._centers and self._time - self._centers[0][0] >= SWING_TIME:
+      self._centers.popleft()
+    change = 0
+    if self._centers and self._time - self._changed > CHANGE_TIME and speed > MIN_CHANGE_SPEED:
+      centers = [c for _, c in self._centers]
+      if center - min(centers) > SWING and min(centers) < -SWING_START:
+        change = 1
+      elif max(centers) - center > SWING and max(centers) > SWING_START:
+        change = -1
+    if change:
+      self._changed = self._time
+      self._centers.clear()
+    self._centers.append((self._time, center))
+    return change
+
+  def _move(self, change: int):
+    if not change or len(self._belief) == 1:
+      return
+    moved = np.full_like(self._belief, 1e-6)
+    np.add.at(moved, np.clip(np.arange(len(moved)) + change, 0, len(moved) - 1), self._belief)
+    self._belief = moved / moved.sum()
+    self.lane = None

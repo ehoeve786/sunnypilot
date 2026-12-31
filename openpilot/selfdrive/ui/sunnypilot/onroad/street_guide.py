@@ -1,0 +1,154 @@
+"""
+Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
+
+This file is part of sunnypilot and is licensed under the MIT License.
+See the LICENSE.md file in the root directory for more details.
+"""
+import raylib_nb as rl
+
+from openpilot.common.constants import CV
+from openpilot.selfdrive.ui.onroad.hud_renderer import COLORS
+from openpilot.selfdrive.ui.sunnypilot.onroad.developer_ui import get_right_dev_ui_offset
+from openpilot.selfdrive.ui.sunnypilot.onroad.highway_guide import (CENTER_WIDTH, LANE, LANE_GAP, LANE_HEIGHT, MARGIN, MIN_WIDTH, PADDING, PANEL_HEIGHT,
+                                                                    PANEL_WIDTH, PROMPT, TARGET)
+from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.sunnypilot.navd.lane_arrows import BUS, LEFT, RIGHT, STRAIGHT, goes
+from openpilot.system.ui.lib.application import gui_app, FontWeight
+from openpilot.system.ui.lib.multilang import tr
+from openpilot.system.ui.lib.text_measure import measure_text_cached
+from openpilot.system.ui.widgets import Widget
+from openpilot.system.ui.widgets.label import gui_label
+
+TITLE_HEIGHT, TEXT_HEIGHT = 46, 50
+OWN_LANE_BORDER = 6
+DIMMED = rl.Color(150, 150, 150, 255)
+
+STEM, HEAD, BRANCH = 7, 13, 17  # px, of an arrow
+
+
+def format_distance(meters: float, is_metric: bool) -> str:
+  if is_metric:
+    return f"{max(round(meters / 10) * 10, 10)} m"
+  return f"{max(round(meters * CV.METER_TO_FOOT / 50) * 50, 50)} ft"
+
+
+def side_of(lanes: set[int], count: int) -> int | None:
+  """LEFT or RIGHT when the lanes are the outer ones on that side."""
+  if lanes == set(range(len(lanes))):
+    return LEFT
+  if lanes == set(range(count - len(lanes), count)):
+    return RIGHT
+  return None
+
+
+def turn_text(guide) -> str:
+  """The lanes for the turn and which way to go after it."""
+  targets = set(guide.targetLanes)
+  side = side_of(targets, len(guide.lanes)) if targets else guide.turn
+  if targets and len(targets) == len(guide.lanes):
+    text = tr("Any lane")
+  elif side is None:
+    text = tr("Use the green lanes")
+  elif len(targets) > 1:
+    text = (tr("{} left lanes") if side == LEFT else tr("{} right lanes")).format(len(targets))
+  else:
+    text = tr("Left lane") if side == LEFT else tr("Right lane")
+  if guide.nextTurn == STRAIGHT:
+    return text
+  return f"{text}, {tr('then left') if guide.nextTurn == LEFT else tr('then right')}"
+
+
+def light_text(guide) -> str:
+  """What to know about the lanes when going straight on."""
+  if guide.nextTurn != STRAIGHT:
+    return tr("Left turn after this") if guide.nextTurn == LEFT else tr("Right turn after this")
+  count = len(guide.lanes)
+  off = {i for i, lane in enumerate(guide.lanes) if lane != BUS and not goes(lane, STRAIGHT)}
+  left = {i for i in off if set(range(i)) <= off}
+  right = {i for i in off if set(range(i, count)) <= off}
+  if not off or left | right != off:
+    return ""
+  if left and right:
+    return tr("Outer lanes turn off")
+  if len(off) == 1:
+    return tr("Left lane turns off") if left else tr("Right lane turns off")
+  return (tr("{} left lanes turn off") if left else tr("{} right lanes turn off")).format(len(off))
+
+
+def draw_arrow(x: float, y: float, lane: str, color: rl.Color):
+  """The arrows for one lane around a point."""
+  ways = [way for way in (LEFT, STRAIGHT, RIGHT) if goes(lane, way)]
+  if not ways:
+    return
+  if ways[0] == ways[-1]:
+    x -= ways[0] * BRANCH / 2  # keeps it in the middle
+  top = -14 if STRAIGHT in ways else 0
+  rl.draw_line_ex(rl.Vector2(x, y + 24), rl.Vector2(x, y + top), STEM, color)
+  for way in ways:
+    if way == STRAIGHT:
+      corners = [rl.Vector2(x, y + top - HEAD), rl.Vector2(x - HEAD, y + top + 2), rl.Vector2(x + HEAD, y + top + 2)]
+      rl.draw_triangle_fan(corners, len(corners), color)
+      continue
+    base = x + way * BRANCH
+    rl.draw_line_ex(rl.Vector2(x - way * STEM / 2, y), rl.Vector2(base, y), STEM, color)
+    # raylib only fills triangles that go counterclockwise
+    corners = [rl.Vector2(base + way * HEAD, y), rl.Vector2(base, y - way * HEAD), rl.Vector2(base, y + way * HEAD)]
+    rl.draw_triangle_fan(corners, len(corners), color)
+
+
+class StreetGuideRenderer(Widget):
+  def __init__(self):
+    super().__init__()
+    self._font_bold = gui_app.font(FontWeight.BOLD)
+
+  @staticmethod
+  def _is_shown() -> bool:
+    sm = ui_state.sm
+    if not ui_state.city_lane_guide or not sm.alive["streetGuideSP"] or not sm.valid["streetGuideSP"]:
+      return False
+    # the highway guide shows in the same place, see HighwayGuideRenderer
+    return not (ui_state.highway_lane_guide and sm.alive["highwayGuideSP"] and sm.valid["highwayGuideSP"] and sm["highwayGuideSP"].laneCount > 0)
+
+  def _render(self, rect: rl.Rectangle):
+    if not self._is_shown():
+      return
+    guide = ui_state.sm["streetGuideSP"]
+    lanes = list(guide.lanes)
+    turning = guide.turn != STRAIGHT
+    color = COLORS.WHITE if turning else COLORS.GREY
+
+    right = rect.width - MARGIN - get_right_dev_ui_offset()
+    panel_width = max(min(PANEL_WIDTH, right - rect.width / 2 - CENTER_WIDTH), MIN_WIDTH)
+    panel_height = PANEL_HEIGHT if lanes else PANEL_HEIGHT - LANE_HEIGHT - 16
+    panel = rl.Rectangle(rect.x + right - panel_width, rect.y + 45, panel_width, panel_height)
+    rl.draw_rectangle_rounded(panel, 0.2, 10, COLORS.BLACK_TRANSLUCENT)
+    x, y, width = panel.x + PADDING, panel.y + 18, panel.width - 2 * PADDING
+
+    distance = format_distance(guide.distance, ui_state.is_metric)
+    distance_width = measure_text_cached(self._font_bold, distance, TITLE_HEIGHT).x
+    rl.draw_text_ex(self._font_bold, distance, rl.Vector2(x + width - distance_width, y), TITLE_HEIGHT, 0, color)
+    icon_width = 60 if turning else 0
+    if turning:
+      draw_arrow(x + 20, y + 20, 'left' if guide.turn == LEFT else 'right', color)
+    gui_label(rl.Rectangle(x + icon_width, y, width - icon_width - distance_width - 20, TITLE_HEIGHT), guide.street, TITLE_HEIGHT, color, FontWeight.BOLD)
+
+    y += 66
+    if lanes:
+      self._render_lanes(x, y, width, lanes, set(guide.targetLanes), guide.lane)
+      y += LANE_HEIGHT + 16
+
+    text = turn_text(guide) if turning else light_text(guide)
+    moving_over = turning and guide.lane >= 0 and guide.lane not in guide.targetLanes
+    gui_label(rl.Rectangle(x, y, width, TEXT_HEIGHT), text, TEXT_HEIGHT, PROMPT if moving_over else color, FontWeight.BOLD)
+
+  @staticmethod
+  def _render_lanes(x: float, y: float, width: float, lanes: list[str], targets: set[int], own: int):
+    lane_width = (width - LANE_GAP * (len(lanes) - 1)) / len(lanes)
+    for i, lane in enumerate(lanes):
+      lane_rect = rl.Rectangle(x + i * (lane_width + LANE_GAP), y, lane_width, LANE_HEIGHT)
+      rl.draw_rectangle_rounded(lane_rect, 0.25, 8, TARGET if i in targets else LANE)
+      draw_arrow(lane_rect.x + lane_width / 2, y + LANE_HEIGHT / 2 - 2, lane, COLORS.WHITE if i in targets or not targets else DIMMED)
+      if i == own:
+        inset = OWN_LANE_BORDER / 2
+        border = rl.Rectangle(lane_rect.x + inset, y + inset, lane_width - OWN_LANE_BORDER, LANE_HEIGHT - OWN_LANE_BORDER)
+        rl.draw_rectangle_rounded_lines_ex(border, 0.25, 8, OWN_LANE_BORDER, COLORS.WHITE)

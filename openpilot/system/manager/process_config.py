@@ -83,8 +83,11 @@ def lane_guide_used(params: Params) -> bool:
 def highway_lane_guide(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and lane_guide_used(params)
 
+def city_lane_guide(started: bool, params: Params, CP: car.CarParams) -> bool:
+  return started and params.get_bool("CityLaneGuide")
+
 def route_used(params: Params) -> bool:
-  return lane_guide_used(params) or params.get_bool("NavigationEnabled")
+  return lane_guide_used(params) or params.get_bool("CityLaneGuide") or params.get_bool("NavigationEnabled")
 
 def tesla_route(started: bool, params: Params, CP: car.CarParams) -> bool:
   # also offroad: the route is often set before the first shift out of Park
@@ -227,6 +230,7 @@ procs += [
   PythonProcess("gps_fuser", "openpilot.sunnypilot.selfdrive.locationd.gps_fuser", only_onroad),
 
   PythonProcess("highway_guided", "openpilot.sunnypilot.navd.highway_guided", highway_lane_guide),
+  PythonProcess("street_guided", "openpilot.sunnypilot.navd.street_guided", city_lane_guide),
   PythonProcess("tesla_routed", "openpilot.sunnypilot.navd.tesla.tesla_routed", tesla_route, enabled=not PC),
   PythonProcess("home_routed", "openpilot.sunnypilot.navd.home_routed", home_route, enabled=not PC),
 

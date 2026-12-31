@@ -2666,7 +2666,7 @@ struct Event {
     modelDataV2SP @116 :Custom.ModelDataV2SP;
     gpsLocationSP @136 :Custom.GpsLocationSP;
     highwayGuideSP @137 :Custom.HighwayGuideSP;
-    customReserved12 @138 :Custom.CustomReserved12;
+    streetGuideSP @138 :Custom.StreetGuideSP;
     customReserved13 @139 :Custom.CustomReserved13;
     customReserved14 @140 :Custom.CustomReserved14;
     customReserved15 @141 :Custom.CustomReserved15;
