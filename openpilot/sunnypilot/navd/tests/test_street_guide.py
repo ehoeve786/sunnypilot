@@ -213,6 +213,46 @@ class TestStreetGuide(OpenpilotTestCase):
     self.assertEqual(self.usual(self.crossroads(to_the_right, lanes='4')), ['through', 'through;right'])
     self.assertEqual(self.usual(self.crossroads(to_the_right, lanes='2', oneway='yes')), ['through', UNKNOWN])
 
+  def test_one_lane(self):
+    self.assertEqual(self.usual(self.crossroads(lanes='2')), ['left;through;right'])
+    self.assertEqual(self.usual(self.crossroads(way(2, 'Cross Street', [(-1, 1), (0, 1)], oneway='yes'), lanes='1', oneway='yes')), ['through'])
+    # it's just for straight on until a light, a sign or the end of the street is close
+    city = City([way(1, 'Main Street', [(0, 0), (0, 1), (0, 3)], lanes='2'), way(2, 'Side Street', [(0, 1), (1, 1)]),
+                 way(3, 'Boulevard', [(-1, 3), (0, 3), (1, 3)])])
+    self.assertEqual(self.usual(city), ['through'])
+    self.assertEqual(self.usual(city, 1.2, 2.5), ['left;right'])
+
+  def test_one_lane_where_the_street_goes_on_around_the_corner(self):
+    city = City([way(1, 'Main Street', [(0, 0), (0, 1)], lanes='2'), way(2, 'Cross Street', [(-1, 1), (0, 1), (0.15, 1), (1, 1)]),
+                 way(3, 'Main Street', [(0.15, 1), (0.15, 2)])])
+    self.assertEqual(self.usual(city), ['left;right'])
+
+  def test_one_lane_at_a_dead_end(self):
+    self.assertEqual(self.usual(City([way(1, 'Main Street', [(0, 0), (0, 1)], lanes='2')])), ['through'])
+
+  def test_one_lane_ahead_of_a_wider_street(self):
+    main = {'lanes:forward': '2', 'turn:lanes:forward': 'left|right'}
+    city = City([way(1, 'Main Street', [(0, 0), (0, 0.95)], **main), way(2, 'Main Street', [(0, 0.95), (0, 1), (0, 3)], lanes='2'),
+                 way(3, 'Cross Street', [(-1, 1), (0, 1), (1, 1)]), sign(9, 'traffic_signals', 0, 1)])
+    last = self.drive((0, 0.2), (0, 0.9), city=city)[-1]
+    assert last is not None
+    self.assertEqual(last.lanes, ['left', 'right'])
+
+  def test_turn_from_one_lane(self):
+    for lanes, shown in (('2', ('Cross Street', RIGHT, {0})), ('4', ('', STRAIGHT, set()))):  # the lanes until there matter more
+      with self.subTest(lanes):
+        city = City([way(1, 'Main Street', [(0, 0), (0, 0.8)], lanes=lanes), way(2, 'Main Street', [(0, 0.8), (0, 1), (0, 3)], lanes='2'),
+                     way(3, 'Cross Street', [(0, 1), (2, 1)])])
+        last = self.drive((0, 0.2), (0, 0.7), (1.5, 1), city)[-1]
+        assert last is not None
+        self.assertEqual((last.street, last.turn, last.target), shown)
+
+  def test_side_streets_have_one_lane_each_way(self):
+    self.assertEqual(self.usual(self.crossroads(highway='residential')), ['left;through;right'])
+    for tags in ({'highway': 'tertiary'}, {'highway': 'residential', 'oneway': 'yes'}):
+      with self.subTest(**tags):
+        self.assertEqual(self.usual(self.crossroads(**tags)), [])
+
   def test_usual_arrows_past_the_first_carriageway(self):
     streets = [way(2, 'Boulevard', [(-1, 1), (0, 1), (1, 1)], oneway='yes'), way(3, 'Boulevard', [(1, 1.05), (0, 1.05), (-1, 1.05)], oneway='yes'),
                way(1, 'Main Street', [(0, 1), (0, 1.05), (0, 2)], lanes='4')]
@@ -298,7 +338,7 @@ class TestStreetGuide(OpenpilotTestCase):
     self.assertAlmostEqual(last.distance, 0.1 * BLOCK, delta=5)
 
   def test_turn_after_the_street_that_a_ramp_leads_to(self):
-    city = City([way(1, '', [(0, 0), (0, 1)]), way(2, 'Bridge', [(0, 1), (0, 1.4), (0, 2)], lanes='2'), way(3, 'Side Street', [(0, 1.4), (1, 1.4)])])
+    city = City([way(1, '', [(0, 0), (0, 1)]), way(2, 'Bridge', [(0, 1), (0, 1.4), (0, 2)], highway='tertiary'), way(3, 'Side Street', [(0, 1.4), (1, 1.4)])])
     last = self.drive((0, 0.2), (0, 0.9), (0.8, 1.4), city)[-1]
     assert last is not None
     self.assertEqual((last.here, last.street, last.next_turn), (True, 'Bridge', STRAIGHT))
@@ -337,7 +377,8 @@ class TestStreetGuide(OpenpilotTestCase):
                  way(3, 'Side Street', [(0.5, 1), (0.5, 0)]), way(4, 'Cross Street', [(0.5, 1), (1.5, 1)]), sign(9, 'traffic_signals', 0, 1)])
     last = self.drive((0, 0.2), (0, 0.9), (0.5, 0.2), city)[-1]
     assert last is not None
-    self.assertEqual((last.here, last.current, last.lanes, last.next_turn), (True, 'Main Street', [UNKNOWN], RIGHT))  # the lanes after the corner can wait
+    self.assertEqual((last.street, last.turn, last.lanes, last.next_turn), ('Cross Street', RIGHT, [UNKNOWN], RIGHT))  # the lanes after the corner can wait
+    self.assertEqual((last.usual, last.target), (['right'], {0}))
     self.assertAlmostEqual(last.distance, 0.1 * BLOCK, delta=5)
     last = self.drive((0.1, 1), (0.4, 1), (0.5, 0.2), city)[-1]
     assert last is not None
