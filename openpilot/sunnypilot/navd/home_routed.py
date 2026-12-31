@@ -104,7 +104,7 @@ def step(route: HomeRoute, session: requests.Session, in_use: bool):
     route.set_status("no_link" if link is None else "idle")
   elif not route.stand_back():
     try:
-      destination = read_destination(session, *link, time.time())
+      destination = read_destination(session, *link, time.time())  # noqa: TID251 - compared with the clock at home
     except (requests.RequestException, ValueError) as e:
       route.on_failure(e)
       return
