@@ -6,6 +6,7 @@ import math
 import os
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
+from itertools import pairwise
 
 import numpy as np
 
@@ -121,7 +122,7 @@ class HighwayMap:
       cuts = [i for i, key in enumerate(keys) if i in (0, len(keys) - 1) or len(uses[key]) > 1]
       local = self.to_local(points[:, 0] * 1e-6, points[:, 1] * 1e-6)
       arrows = turns.split('|') if turns else []
-      for a, b in zip(cuts[:-1], cuts[1:], strict=True):
+      for a, b in pairwise(cuts):
         edge = Edge(road, lanes, arrows if len(arrows) == lanes else [], speed or DEFAULT_SPEED[road], ref, exit_ref, destination, hov,
                     keys[a], keys[b], local[a:b + 1])
         if edge.length > 0:
@@ -239,7 +240,7 @@ class HighwayMap:
     if len(branches) < 2 or not n:
       return set(range(n))
     index = branches.index(branch)
-    main = branches.index(self.main_branch(into))
+    main = next(i for i, e in enumerate(branches) if e is self.main_branch(into))
 
     if into.turns:
       serves: list[set[int]] = [set() for _ in branches]
@@ -263,7 +264,7 @@ class HighwayMap:
     """The junctions on the way, along the route or else the main road."""
     edge, distance = match.edge, match.edge.length - match.along
     junctions = []
-    following = dict(zip(route[:-1], route[1:], strict=True)) if route else {}
+    following = dict(pairwise(route)) if route else {}
     seen = {edge}
     while distance < horizon:
       branches = self.branches(edge)

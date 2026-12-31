@@ -1,5 +1,6 @@
 """Turns the map, the route and the lane estimate into what the driver needs: the lanes to be in and the next exit."""
 from dataclasses import dataclass, field
+from itertools import pairwise
 
 import numpy as np
 
@@ -80,7 +81,7 @@ class HighwayGuide:
       self.estimator.reset(edge)
       self._split = None
       return
-    for before, after in zip(path[:-1], path[1:], strict=True):
+    for before, after in pairwise(path):
       if len(self.map.branches(before)) > 1:
         self._split = before, self.estimator.belief
       joining = sum(e.lanes for e in self.map.into[before.end] if e is not before and e.is_link)

@@ -1,4 +1,5 @@
 import math
+from itertools import pairwise
 from types import SimpleNamespace
 
 import numpy as np
@@ -38,12 +39,12 @@ class TestHighwayMap(OpenpilotTestCase):
     return match
 
   def exits(self, route):
-    return [b.exit_ref for a, b in zip(route[:-1], route[1:], strict=True) if b.is_link and not a.is_link]
+    return [b.exit_ref for a, b in pairwise(route) if b.is_link and not a.is_link]
 
   def test_match_picks_direction(self):
     latitude, longitude, bearing = HIGHWAY_1_EAST
     east, west = self.start(), self.map.match(latitude, longitude, bearing + 180)
-    self.assertIn('TCH 1', east.edge.ref)
+    self.assertTrue('TCH 1' in east.edge.ref)
     self.assertTrue(west is None or west.edge is not east.edge)
     self.assertIsNone(self.map.match(48.0, longitude, bearing))
 
@@ -151,7 +152,10 @@ class TestLaneEstimator(OpenpilotTestCase):
       return SimpleNamespace(y=[y])
     model = SimpleNamespace(laneLines=[line(-5.4), line(-1.8), line(1.8), line(5.4)], laneLineProbs=[0.9] * 4,
                             roadEdges=[line(-3.8), line(9.0)], roadEdgeStds=[0.3, 0.3])
-    np.testing.assert_allclose(read_model(model), (0.0, 2.0, 7.2))
+    center, left_gap, right_gap = read_model(model)
+    self.assertEqual(center, 0.0)
+    self.assertAlmostEqual(left_gap or 0.0, 2.0)
+    self.assertAlmostEqual(right_gap or 0.0, 7.2)
     model.roadEdgeStds[1] = 5.0
     self.assertIsNone(read_model(model)[2])
     model.laneLineProbs[1] = 0.1
@@ -167,6 +171,7 @@ class TestHighwayGuide(OpenpilotTestCase):
   def drive(self, destination, lane_from_right):
     """Drive along the route in one lane (or the last one there is) and collect the guidance."""
     match = self.map.match(*HIGHWAY_1_EAST)
+    assert match is not None
     route = self.map.route(match, *SFU)
     guide = HighwayGuide(self.map)
     guide.set_destination(destination)
@@ -201,12 +206,12 @@ class TestHighwayGuide(OpenpilotTestCase):
 
   def test_only_information_without_a_destination(self):
     guidance = self.drive(None, 1)
-    self.assertIn('37', {g.exit_ref for g in guidance})
+    self.assertTrue(any(g.exit_ref == '37' for g in guidance))
     self.assertFalse(any(g.prompt or g.changes or g.exit_on_route for g in guidance))
 
   def test_lane_survives_a_slip_onto_a_ramp(self):
     before, ramp, main = next((e, r, m) for e in self.map.edges if e.road == 'motorway' and e.lanes == 3 and len(self.map.branches(e)) == 2
-                              for m in [self.map.main_branch(e)] if m.lanes == 3 and len(self.map.lanes_to(e, m)) == 3
+                              for m in [self.map.main_branch(e)] if m is not None and m.lanes == 3 and len(self.map.lanes_to(e, m)) == 3
                               for r in self.map.branches(e) if r.is_link and self.map.path(r, m) is None)
     guide = HighwayGuide(self.map)
     guide.estimator.reset(before)
@@ -220,18 +225,19 @@ class TestHighwayGuide(OpenpilotTestCase):
     guide = HighwayGuide(self.map)
     latitude, longitude, bearing = HIGHWAY_1_EAST
     guide.update_position(latitude, longitude, bearing, SPEED)
-    before = guide.guidance(SPEED).distance
+    before = guide.guidance(SPEED)
     guide.update_position(latitude, longitude + 0.0004, 0.0, 1.0)
-    self.assertAlmostEqual(before - guide.guidance(1.0).distance, 29, delta=2)
+    after = guide.guidance(1.0)
+    assert before is not None and after is not None
+    self.assertAlmostEqual(before.distance - after.distance, 29, delta=2)
 
   def test_lanes_that_open_before_an_exit(self):
     guide = HighwayGuide(self.map)
     seen = set()
     for edge in self.map.edges:
-      branches = self.map.branches(edge)
-      if edge.road != 'motorway' or edge.lanes != 5 or len(branches) != 2:
+      branches, main = self.map.branches(edge), self.map.main_branch(edge)
+      if edge.road != 'motorway' or edge.lanes != 5 or len(branches) != 2 or main is None:
         continue
-      main = self.map.main_branch(edge)
       left = branches[0] is not main
       through = Branch(0.0, edge, main, [], self.map.lanes_to(edge, main))
       if through.lanes == ({1, 2, 3, 4} if left else {0, 1, 2, 3}):

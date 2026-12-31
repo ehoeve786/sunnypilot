@@ -6,6 +6,7 @@ Input: Overpass JSON ("out geom tags") of motorway, trunk and their links, or a 
 import argparse
 import gzip
 import json
+from itertools import pairwise
 
 # Rough centerlines of the water around Vancouver, as (latitude, longitude). The route estimate avoids crossing them off the highways.
 WATER = (
@@ -50,7 +51,7 @@ def pack(ways: list[dict]) -> list[list]:
     for direction, points in directions:
       lanes, turns = lane_tags(tags, direction)
       flat = [round(c * 1e6) for c in points[0]]
-      for a, b in zip(points[:-1], points[1:], strict=True):
+      for a, b in pairwise(points):
         flat += [round(b[0] * 1e6) - round(a[0] * 1e6), round(b[1] * 1e6) - round(a[1] * 1e6)]
       packed.append([way['id'], tags['highway'], lanes, turns, int(speed) if speed.isdecimal() else 0,
                      tags.get('ref') or tags.get('name', ''), tags.get('junction:ref', ''),
