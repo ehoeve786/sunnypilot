@@ -168,8 +168,8 @@ class TestGithubUploader(OpenpilotTestCase):
     self.run_until_idle()
     assert len(self.github.requests) == sent
 
-  def test_startup_and_crash_logs(self):
-    for d, name in ((self.logs / 'boot', '00000001--abcdef0123.zst'), (self.logs / 'crash', '2026-12-31_a b.crash'), (self.crashes, 'error.txt')):
+  def test_startup_and_error_logs(self):
+    for d, name in ((self.logs / 'boot', '00000001--abcdef0123.zst'), (self.crashes, 'error.txt')):
       (d / 'folder').mkdir(parents=True)
       (d / name).write_text("one")
       os.utime(d / name, (DAY, DAY))
@@ -178,8 +178,7 @@ class TestGithubUploader(OpenpilotTestCase):
       f.write("two")
     os.utime(self.crashes / 'error.txt', (DAY + 61, DAY + 61))
     self.run_until_idle()
-    assert [a['name'] for a in self.github.assets] == ['crashes--000000--error.txt', 'boot--00000001--abcdef0123.zst', 'crash--2026-12-31_a_b.crash',
-                                                       'crashes--000101--error.txt']
+    assert [a['name'] for a in self.github.assets] == ['crashes--000000--error.txt', 'boot--00000001--abcdef0123.zst', 'crashes--000101--error.txt']
 
   def test_nothing_goes_to_a_public_repository(self):
     self.segment(1)
@@ -255,11 +254,16 @@ class TestGithubUploader(OpenpilotTestCase):
     assert self.uploader.step(github_login.load()) == 2 * github_uploader.IDLE_WAIT and self.status() == "GitHub refused a file"
     assert self.uploader.step(github_login.load()) == github_uploader.GAP and self.on_github() == ['2 rlog.zst']
     waits = [self.uploader.step(github_login.load()) for _ in range(github_uploader.ATTEMPTS)]
-    assert waits == [30.0, 60.0, 120.0, 240.0, 480.0, 900.0, 900.0, 900.0, 900.0, 900.0]
+    assert waits == [30.0, 60.0, 120.0, 240.0, 480.0, 900.0, 900.0, 900.0, 900.0, github_uploader.IDLE_WAIT]
     assert self.status() == "1 files failed"
     self.github.refuse = '\0'
+    self.segment(3, ['rlog.zst'])  # doesn't have to wait for it
     self.run_until_idle()
-    assert self.on_github() == ['2 rlog.zst', '1 rlog.zst']
+    assert self.on_github() == ['2 rlog.zst', '3 rlog.zst'] and self.status() == "1 files failed"
+    self.uploader.retry_at = 0.0
+    self.run_until_idle()
+    self.run_until_idle()
+    assert self.on_github() == ['2 rlog.zst', '3 rlog.zst', '1 rlog.zst']
 
   def test_a_file_deleted_on_the_way(self):
     f = self.segment(1, ['rlog.zst']) / 'rlog.zst'

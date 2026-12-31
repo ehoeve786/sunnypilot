@@ -11,7 +11,6 @@ from typing import NoReturn
 
 from openpilot.common.hardware import PC
 from openpilot.common.hardware.hw import Paths
-from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.version import get_build_metadata
 from openpilot.system.athena.registration import is_registered_device
@@ -144,7 +143,7 @@ def main() -> NoReturn:
 
     for fn, _ in (now_tombstones - initial_tombstones):
       # clear logs if we're not interested in them
-      if not should_report and not Params().get_bool("GithubUploads"):
+      if not should_report:
         try:
           os.remove(fn)
         except Exception:

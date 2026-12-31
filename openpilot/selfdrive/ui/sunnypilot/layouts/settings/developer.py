@@ -58,7 +58,7 @@ class DeveloperLayoutSP(DeveloperLayout):
                                                    "parked, all of its buses stay on while the app is connected."), param="CanLensBridge")
 
     self.github_uploads_toggle = toggle_item_sp(tr("GitHub Uploads"),
-                                                tr("Uploads the logs of every drive, startup and crash logs, and the video picked below to GitHub. " +
+                                                tr("Uploads the logs of every drive, startup and error logs, and the video picked below to GitHub. " +
                                                    "They show where you drive: nothing is sent unless the repository is private. " +
                                                    "An hour of driving is about 0.9 GB."), param="GithubUploads")
     self.github_account_btn = button_item_sp(tr("GitHub Account"), lambda: tr("SIGN OUT") if self._github_login.get("token") else tr("SIGN IN"),

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Sends finished rlogs, qlogs, startup and crash logs, and the video picked in Settings > Developer, to a private repository of the GitHub account
+# Sends finished rlogs, qlogs, startup and error logs, and the video picked in Settings > Developer, to a private repository of the GitHub account
 # signed in there. Files go in a release per day (UTC) and stay on this device until the deleter needs the space.
 import hashlib
 import os
@@ -50,32 +50,35 @@ class Interrupted(Exception):
 
 
 def waiting(params):
-  """The finished files that aren't on GitHub yet: rlogs, qlogs, startup and crash logs, then video, each oldest first."""
+  """The finished files that aren't on GitHub yet: rlogs, qlogs, startup and error logs, then video, each oldest first."""
   if not params.get_bool("GithubUploads") or not github_login.load().get('token'):
     return []
   root = Paths.log_root()
   wanted = {name: [] for name in (*LOGS, OTHER, *VIDEO[params.get("GithubUploadVideo", return_default=True)])}
   for folder in (Paths.crash_log_root(), *(os.path.join(root, d) for d in listdir_by_creation(root))):
-    is_other = folder == Paths.crash_log_root() or os.path.basename(folder) in ('boot', 'crash')
+    is_other = folder == Paths.crash_log_root() or os.path.basename(folder) == 'boot'
     try:
       names = sorted(os.listdir(folder))
-      if any(name.endswith('.lock') for name in names):
+    except OSError:  # none yet, or just deleted
+      continue
+    if any(name.endswith('.lock') for name in names):
+      continue
+    for name in names:
+      files = wanted.get(OTHER if is_other else name)
+      if files is None:
         continue
-      for name in names:
-        files = wanted.get(OTHER if is_other else name)
-        if files is None:
-          continue
-        path = os.path.join(folder, name)
+      path = os.path.join(folder, name)
+      try:
         st = os.stat(path)
         if stat.S_ISREG(st.st_mode) and st.st_size and getxattr(path, SENT_ATTR) != sent_mark(st):
           files.append(path)
-    except OSError:  # none yet, or just deleted
-      pass
+      except OSError:  # just deleted
+        pass
   return [path for paths in wanted.values() for path in paths]
 
 
 def sent_mark(st):
-  return str(st.st_mtime_ns).encode()  # a crash log may grow after it was sent
+  return str(st.st_mtime_ns).encode()  # an error log may grow after it was sent
 
 
 def asset_name(path, changed):
@@ -143,6 +146,7 @@ class Uploader:
     self.assets = {}  # name: (id, digest)
     self.failures = 0
     self.attempts = Counter()
+    self.retry_at = 0.0  # when the files that failed too often get another chance
     self.status = None
 
   def show(self, status):
@@ -184,7 +188,8 @@ class Uploader:
 
   def use(self, login):
     self.login = login
-    self.session.headers['Authorization'] = f"Bearer {login['token']}"
+    self.day = None
+    self.session.headers['Authorization'] = f"Bearer {login.get('token')}"
 
   def check_repo(self):
     url = f"{github_login.API}/repos/{self.login['repo']}"
@@ -214,6 +219,7 @@ class Uploader:
           self.request('DELETE', f'{github_login.API}/repos/{self.repo}/releases/assets/{asset}', ok=(204, 404))
           f.seek(0)
         self.attempts[path] += 1
+        self.retry_at = time.monotonic() + MAX_WAIT
         body = Body(f, self)
         r = self.request('POST', f'{UPLOADS}/repos/{self.repo}/releases/{self.release}/assets', ok=(201, 400, 422), params={'name': name}, data=body,
                          headers={'Content-Type': 'application/octet-stream'})
@@ -235,6 +241,8 @@ class Uploader:
 
   def step(self, login):
     """Uploads a file. Returns how long to wait before the next one."""
+    if login != self.login:
+      self.use(login)
     if not login.get('token'):
       self.show("Sign in again" if login else "Not signed in")
       return IDLE_WAIT
@@ -242,8 +250,9 @@ class Uploader:
     files = [f for f in unsent if self.attempts[f] < ATTEMPTS]
     if unsent and not files:
       self.show(f"{len(unsent)} files failed")
-      self.attempts.clear()
-      return MAX_WAIT
+      if time.monotonic() >= self.retry_at:
+        self.attempts.clear()
+      return IDLE_WAIT
     if not files:
       self.show("Up to date")
       return IDLE_WAIT
@@ -253,9 +262,6 @@ class Uploader:
       return IDLE_WAIT
 
     self.show(f"{len(files)} files to go")
-    if login != self.login:
-      self.use(login)
-      self.day = None
     try:
       path = min(files, key=lambda f: self.attempts[f])  # one that keeps failing doesn't hold up the rest
       self.upload(path)
@@ -282,14 +288,13 @@ def main():
   set_core_affinity([0, 1, 2, 3])
   uploader = Uploader()
   while True:
-    login = github_login.load()
     try:
-      wait = uploader.step(login)
+      wait = uploader.step(github_login.load())
     except Exception:
       cloudlog.exception("github_uploader failed")
       wait = 60.0
     until = time.monotonic() + wait
-    while time.monotonic() < until and github_login.load() == login:  # a new login gets its try at once
+    while time.monotonic() < until and github_login.load() == uploader.login:  # a new login gets its try at once
       time.sleep(1.0)
 
 

@@ -22,6 +22,7 @@ HEADERS = {'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '202
 FILE = '/data/tools/github-login'  # not a param: rlogs, backups and Sunnylink carry those
 TIMEOUT = (10, 60)
 CHECK_PERIOD = 5.0
+NO_ANSWER = "No answer from GitHub, trying again"
 
 
 class GithubError(Exception):
@@ -81,7 +82,7 @@ def renew(login):
   answer = ask('/oauth/access_token', grant_type='refresh_token', refresh_token=login['refresh_token'])
   if 'access_token' not in answer:
     cloudlog.error(f"github_login: not renewed: {answer.get('error')}")
-    if answer.get('error') == 'bad_refresh_token':
+    if answer.get('error') == 'bad_refresh_token' and load() == login:
       save({'repo': login['repo']})
     raise GithubError("Sign in to GitHub again")
   new = login | {'token': answer['access_token'], 'refresh_token': answer['refresh_token']}
@@ -116,9 +117,6 @@ class SignIn(threading.Thread):
         pass
     except GithubError as e:
       self.error = str(e)
-    except requests.RequestException:
-      cloudlog.exception("github_login: no answer")
-      self.error = "No answer from GitHub. Check the internet connection."
     except Exception:
       cloudlog.exception("github_login failed")
       self.error = "Signing in to GitHub failed."
@@ -139,7 +137,7 @@ class SignIn(threading.Thread):
       repo = self.make_repo(user)
       repos = self.request('GET', f"/user/installations/{mine[0]['id']}/repositories", params={'per_page': 100}).json()['repositories']
     except requests.RequestException:  # the hotspot may drop while the phone is in use
-      self.hint = "No answer from GitHub, trying again"
+      self.hint = NO_ANSWER
       return False
     if not self.canceled.is_set():
       save({'token': tokens['access_token'], 'refresh_token': tokens['refresh_token'], 'repo': repo})
@@ -149,7 +147,13 @@ class SignIn(threading.Thread):
 
   def get_tokens(self):
     """Shows a code and waits for it to be typed in. None once it's too old."""
-    answer = ask('/device/code')
+    try:
+      answer = ask('/device/code')
+    except requests.RequestException:
+      self.hint = NO_ANSWER
+      self.canceled.wait(CHECK_PERIOD)
+      return None
+    self.hint = ''
     if 'user_code' not in answer:
       cloudlog.error(f"github_login: no code: {answer.get('error')}")
       raise GithubError("GitHub gave no code.")
@@ -180,10 +184,12 @@ class SignIn(threading.Thread):
   def make_repo(self, user):
     for name in (REPO, *(f'{REPO}-{n}' for n in range(2, 10))):
       r = self.request('GET', f'/repos/{user}/{name}', ok=(200, 404))
+      if r.status_code == 200 and self.request('GET', f'/repos/{user}/{name}/commits', ok=(200, 409), params={'per_page': 1}).status_code == 409:
+        continue  # empty: it can't have releases
       if r.status_code == 404:  # free, or one the app may not see
         r = self.request('POST', '/user/repos', ok=(201, 422), json={
           'name': name, 'private': True, 'auto_init': True, 'has_issues': False, 'has_wiki': False,  # a release needs a first commit
           'description': "Drive logs from a comma. They show where you drive: keep this private."})
-      if r.status_code != 422 and r.json()['private'] is True:
+      if r.status_code != 422 and r.json()['private'] is True and not r.json()['archived']:
         return r.json()['full_name']
     raise GithubError(f"The names {REPO} to {REPO}-9 are all taken on GitHub.")

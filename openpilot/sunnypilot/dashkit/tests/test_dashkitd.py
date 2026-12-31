@@ -248,7 +248,7 @@ class TestDashKitCleanup(OpenpilotTestCase):
     video = [self.segment(n, self.now - 2 * 86400) for n in range(1, 6)]
     sent = {(str(video[1]), 'user.github.upload'): str(video[1].stat().st_mtime_ns).encode()}
     self.enterContext(mock.patch.object(xattr_cache, '_getxattr', lambda path, name: sent.get((path, name))))
-    self.enterContext(mock.patch.object(dashkitd.github_uploader.github_login, 'load', lambda: {'repo': 'x'}))
+    self.enterContext(mock.patch.object(dashkitd.github_uploader.github_login, 'load', lambda: {'token': 'x'}))
     params = Params()
     params.put_bool("GithubUploads", True, block=True)
     params.put("GithubUploadVideo", 2, block=True)

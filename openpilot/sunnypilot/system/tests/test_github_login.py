@@ -25,6 +25,7 @@ class TestGithubLogin(OpenpilotTestCase):
     self.repos: dict[str, bool | None] = {}  # name: private, None when the app can't see it
     self.created: list[str] = []
     self.drops = 0
+    self.empty = ''
 
   def sign_in(self, *answers):
     """Runs a sign-in with these answers from the login pages."""
@@ -57,13 +58,15 @@ class TestGithubLogin(OpenpilotTestCase):
       code, body = 200, {'repositories': [{'full_name': 'me/comma-drives'}, {'full_name': 'me/other'}]}
     elif method == 'POST':
       assert json['private'] and json['auto_init']
-      code, body = (422, {}) if json['name'] in self.repos else (201, {'private': True, 'full_name': f"me/{json['name']}"})
+      code, body = (422, {}) if json['name'] in self.repos else (201, {'private': True, 'archived': False, 'full_name': f"me/{json['name']}"})
       if code == 201:
         self.created.append(json['name'])
+    elif path.endswith('/commits'):
+      code, body = 409 if path.split('/')[3] == self.empty else 200, {}
     else:
       name = path.rsplit('/', 1)[1]
       private = self.repos.get(name)
-      code, body = (404, {}) if private is None else (200, {'private': private, 'full_name': f'me/{name}'})
+      code, body = (404, {}) if private is None else (200, {'private': private, 'archived': False, 'full_name': f'me/{name}'})
     assert code in ok
     return SimpleNamespace(status_code=code, json=lambda: body)
 
@@ -85,8 +88,7 @@ class TestGithubLogin(OpenpilotTestCase):
   def test_what_ends_it(self):
     for answers, error in (([CODE, {'error': 'access_denied'}], "Canceled on GitHub."),
                            ([CODE, {'error': 'device_flow_disabled'}], "GitHub refused to sign this device in."),
-                           ([{'error': 'Not Found'}], "GitHub gave no code."),
-                           ([requests.ConnectionError()], "No answer from GitHub. Check the internet connection.")):
+                           ([{'error': 'Not Found'}], "GitHub gave no code.")):
       s = self.sign_in(*answers)
       assert (s.repo, s.error) == ('', error) and github_login.load() == {}
 
@@ -104,14 +106,16 @@ class TestGithubLogin(OpenpilotTestCase):
 
   def test_goes_on_after_the_link_dropped(self):
     self.drops = 2
-    s = self.sign_in(CODE, TOKENS)
-    assert s.repo == 'me/comma-drives' and self.waits == [5, 5, 5]
+    s = self.sign_in(requests.ConnectionError(), CODE, TOKENS)
+    assert s.repo == 'me/comma-drives' and self.waits == [5, 5, 5, 5] and self.shown[0] == ('', github_login.NO_ANSWER)
 
   def test_picks_a_repository(self):
     self.repos = {'comma-drives': True}  # made by an earlier sign-in
     assert self.sign_in(CODE, TOKENS).repo == 'me/comma-drives' and not self.created
     self.repos = {'comma-drives': None, 'comma-drives-2': False}  # not the app's, public
     assert self.sign_in(CODE, TOKENS).repo == 'me/comma-drives-3' and self.created == ['comma-drives-3']
+    self.repos, self.empty = {'comma-drives': True, 'x': None}, 'comma-drives'
+    assert self.sign_in(CODE, TOKENS).repo == 'me/comma-drives-2'
     self.repos = dict.fromkeys(['comma-drives', *(f'comma-drives-{n}' for n in range(2, 10))])
     assert 'all taken' in self.sign_in(CODE, TOKENS).error
 
@@ -120,4 +124,7 @@ class TestGithubLogin(OpenpilotTestCase):
     github_login.save(login)
     with mock.patch.object(github_login, 'ask', side_effect=lambda *_, **__: github_login.sign_out() or TOKENS):
       assert github_login.renew(login) == login | {'token': 'ghu_1', 'refresh_token': 'ghr_1'}
+    assert github_login.load() == {}
+    with mock.patch.object(github_login, 'ask', return_value={'error': 'bad_refresh_token'}), self.assertRaises(github_login.GithubError):
+      github_login.renew(login)
     assert github_login.load() == {}
