@@ -201,6 +201,15 @@ class TestStreetGuide(OpenpilotTestCase):
     assert last is not None
     self.assertEqual((last.street, last.turn, last.target), ('East Road', RIGHT, {2}))
 
+  def test_light_where_the_only_way_is_a_turn(self):
+    city = City([way(1, 'Main Street', [(0, 0), (0, 1)], oneway='yes', lanes='1'),
+                 way(2, 'Cross Street', [(0, 1), (0.5, 1)], oneway='yes', **{'turn:lanes': 'through|right'}),
+                 way(3, 'Side Street', [(0.5, 1), (0.5, 0)]), way(4, 'Cross Street', [(0.5, 1), (1.5, 1)]), sign(9, 'traffic_signals', 0, 1)])
+    self.assertIsNone(self.drive((0, 0.2), (0, 0.9), (0.5, 0.2), city)[-1])  # the lanes after the corner can wait
+    last = self.drive((0.1, 1), (0.4, 1), (0.5, 0.2), city)[-1]
+    assert last is not None
+    self.assertEqual((last.street, last.turn, last.target), ('Side Street', RIGHT, {1}))
+
   def test_bus_lane_is_never_the_one_to_turn_from(self):
     city = City([way(1, 'Main Street', [(0, 0), (0, 1), (0, 2)], oneway='yes', **{'turn:lanes': 'through|through', 'bus:lanes': 'yes|designated'}),
                  way(2, 'Cross Street', [(0, 1), (1, 1)])])
