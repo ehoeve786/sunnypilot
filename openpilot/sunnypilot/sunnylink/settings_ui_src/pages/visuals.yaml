@@ -40,6 +40,15 @@ sections:
       set, it shows which lanes to be in for your exit. It never steers or changes lanes. Map data from OpenStreetMap contributors.
     visibility:
     - $ref: '#/macros/hide_on_mici'
+  - key: CityLaneGuide
+    widget: toggle
+    title: City Lane Guide (Beta)
+    description: Shows which lanes to be in for your next turn on city streets around Vancouver, and what each lane is for
+      at traffic lights. A white frame marks your own lane when it is certain. With no destination set, only the lanes at
+      lights. Stays blank when your position or the turn isn't certain. It never steers or changes lanes. Map data from
+      OpenStreetMap contributors.
+    visibility:
+    - $ref: '#/macros/hide_on_mici'
   - key: HighwayLaneHighlight
     widget: toggle
     title: Highway Lane Highlight (Beta)
