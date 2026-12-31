@@ -115,6 +115,7 @@ class TestGithubUploader(OpenpilotTestCase):
     self.metered = self.enterContext(mock.patch.object(github_uploader, 'metered', return_value=False))
     self.enterContext(mock.patch.object(github_uploader.messaging, 'SubMaster', return_value=mock.MagicMock(__getitem__=lambda *_: self.network)))
     self.uploader = self.new_uploader()
+    github_uploader.save_token(TOKEN)
 
   def new_uploader(self):
     uploader = github_uploader.Uploader()
@@ -198,7 +199,7 @@ class TestGithubUploader(OpenpilotTestCase):
       self.attrs.clear()
       xattr_cache._cached_attributes.clear()
       setattr(self.github, how, True)
-      assert self.uploader.step(TOKEN) == github_uploader.IDLE_WAIT
+      assert self.uploader.step(TOKEN) == 2 * github_uploader.IDLE_WAIT and self.status() == "No answer from GitHub"
       setattr(self.github, how, False)
       assert not self.attrs and len(self.github.assets) == 1
       posts = self.github.requests.count(('POST', '/repo/releases/0/assets'))
@@ -216,13 +217,15 @@ class TestGithubUploader(OpenpilotTestCase):
     assert self.github.tags == ['drives-2026-12-31', 'drives-2026-12-31-b', 'drives-2026-12-31-c', 'drives-2027-01-01']
     assert [a['release'] for a in self.github.assets] == [0, 0, 1, 1, 2, 3]
 
-  def test_a_refused_file_doesnt_hold_up_the_rest(self):
+  def test_a_file_that_keeps_failing_doesnt_hold_up_the_rest(self):
     self.segment(1, ['rlog.zst'])
     self.segment(2, ['rlog.zst'])
     self.github.refuse = '00000001'
-    waits = [self.uploader.step(TOKEN) for _ in range(5)]
-    assert self.on_github() == ['2 rlog.zst'] and self.status() == "GitHub refused 1 files"
-    assert waits == [30.0, 60.0, 120.0, github_uploader.GAP, github_uploader.IDLE_WAIT]
+    assert self.uploader.step(TOKEN) == 2 * github_uploader.IDLE_WAIT and self.status() == "GitHub refused a file"
+    assert self.uploader.step(TOKEN) == github_uploader.GAP and self.on_github() == ['2 rlog.zst']
+    waits = [self.uploader.step(TOKEN) for _ in range(github_uploader.ATTEMPTS)]
+    assert waits == [30.0, 60.0, 120.0, 240.0, 480.0, 900.0, 900.0, 900.0, 900.0, github_uploader.IDLE_WAIT]
+    assert self.status() == "1 files failed"
 
   def test_waits_as_long_as_github_asks(self):
     self.segment(1)
@@ -253,12 +256,12 @@ class TestGithubUploader(OpenpilotTestCase):
         assert abs(now[0] - start - (0 if offroad else 0.5)) < 0.05
 
   def test_token_file(self):
+    github_uploader.remove_token()
     assert github_uploader.read_token() == ''
     for bad in ('', 'ghp_classic', 'github_pat_a b', 'github_pat_a\nX: y'):
       with self.assertRaises(ValueError):
         github_uploader.save_token(bad)
     assert not self.token.exists()
-    self.token.parent.mkdir()
     self.token.touch(0o644)
     github_uploader.save_token(f' {TOKEN}\n')
     assert github_uploader.read_token() == TOKEN and stat.S_IMODE(self.token.stat().st_mode) == 0o600

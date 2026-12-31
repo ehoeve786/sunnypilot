@@ -65,10 +65,11 @@ class DeveloperLayoutSP(DeveloperLayout):
     self.github_token_btn.action_item.set_value(lambda: ui_state.params.get("GithubUploadStatus") or "")
     self.github_video_buttons = multiple_button_item_sp(tr("GitHub Video"),
                                                         tr("Small is low resolution, about 0.14 GB an hour. Road adds the road camera, about 4.5 GB an hour. " +
-                                                           "All adds the other recorded cameras, about 4.5 GB an hour each."),
+                                                           "All adds the wide camera, about as much again, and the driver camera if it is recorded."),
                                                         [tr("Off"), tr("Small"), tr("Road"), tr("All")], param="GithubUploadVideo")
     self.github_metered_toggle = toggle_item_sp(tr("GitHub Uploads Over Mobile Data"),
-                                                tr("Also uploads over a phone's hotspot and other metered networks."), param="GithubUploadMetered")
+                                                tr("Also uploads over a phone's hotspot, this device's own SIM and other metered networks."),
+                                                param="GithubUploadMetered")
 
     self.prebuilt_toggle = toggle_item_sp(tr("Quickboot Mode"), "", param="QuickBootToggle", callback=self._on_prebuilt_toggled)
 
@@ -80,16 +81,22 @@ class DeveloperLayoutSP(DeveloperLayout):
 
   def _on_github_token_clicked(self):
     if github_uploader.read_token():
-      github_uploader.remove_token()
+      gui_app.push_widget(ConfirmDialog(tr("Remove the GitHub token? Uploads stop until another one is added."), tr("Remove"),
+                                        callback=self._on_github_token_removed))
     else:
       InputDialogSP(tr("Enter your GitHub token"), callback=self._on_github_token_entered, min_text_size=1).show()
+
+  @staticmethod
+  def _on_github_token_removed(result):
+    if result == DialogResult.CONFIRM:
+      github_uploader.remove_token()
 
   @staticmethod
   def _on_github_token_entered(result, token):
     if result == DialogResult.CONFIRM:
       try:
         github_uploader.save_token(token)
-      except ValueError as e:
+      except (ValueError, OSError) as e:
         gui_app.push_widget(alert_dialog(str(e)))
 
   @staticmethod

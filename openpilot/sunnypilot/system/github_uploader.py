@@ -38,12 +38,13 @@ SENT_ATTR = 'user.github.upload'
 
 MAX_ASSETS = 1000  # GitHub's limit per release
 PAGE = 100
-ATTEMPTS = 3  # for a file GitHub refuses, before the next one gets its turn
+ATTEMPTS = 10  # to send a file, until the next restart
 DRIVING_RATE = 2e6  # bytes/s
 CHECK_PERIOD = 5.0  # s between looks at the network during an upload
 IDLE_WAIT = 15.0
 GAP = 1.0  # GitHub asks for a second between uploads
-MAX_WAIT = 900.0
+MAX_WAIT = 900.0  # after errors from GitHub
+MAX_LINK_WAIT = 120.0
 
 
 class Interrupted(Exception):
@@ -55,10 +56,6 @@ class GithubError(Exception):
   def __init__(self, message, wait=0.0):
     super().__init__(message)
     self.wait = wait
-
-
-class FileRefused(GithubError):
-  pass
 
 
 def read_token():
@@ -88,7 +85,7 @@ def remove_token():
 
 def waiting(params):
   """The finished files that aren't on GitHub yet: rlogs before video, oldest first."""
-  if not params.get_bool("GithubUploads"):
+  if not params.get_bool("GithubUploads") or not read_token():
     return []
   wanted = {name: [] for name in ('rlog.zst', *VIDEO[params.get("GithubUploadVideo", return_default=True)])}
   for segment in listdir_by_creation(Paths.log_root()):
@@ -156,7 +153,7 @@ class Uploader:
     self.room = 0
     self.assets = {}  # name: (id, digest)
     self.failures = 0
-    self.refused = Counter()
+    self.attempts = Counter()
     self.status = None
 
   def show(self, status):
@@ -224,12 +221,13 @@ class Uploader:
         if asset is not None:  # cut off halfway
           self.request('DELETE', f'{API}/releases/assets/{asset}', ok=(204, 404))
           f.seek(0)
+        self.attempts[path] += 1
         body = Body(f, self)
         r = self.request('POST', f'{UPLOADS}/releases/{self.release}/assets', ok=(201, 400, 422), params={'name': name}, data=body,
                          headers={'Content-Type': 'application/octet-stream'})
         if r.status_code != 201:
           cloudlog.error(f"github_uploader: {name} refused: {r.status_code} {r.text[:500]}")
-          raise FileRefused("GitHub refused a file")
+          raise GithubError("GitHub refused a file")
         if r.json()['digest'] != f'sha256:{body.sha256.hexdigest()}':
           raise GithubError("A file arrived damaged")
         self.room -= 1
@@ -237,35 +235,38 @@ class Uploader:
 
     setxattr(path, SENT_ATTR, b'1')
 
+  def backoff(self, longest):
+    self.failures = min(self.failures + 1, 10)
+    return min(IDLE_WAIT * 2 ** self.failures, longest)
+
   def step(self, token):
     """Uploads a file. Returns how long to wait before the next one."""
     if not token:
       self.show("No token")
       return IDLE_WAIT
     unsent = waiting(self.params)
-    files = [f for f in unsent if self.refused[f] < ATTEMPTS]
+    files = [f for f in unsent if self.attempts[f] < ATTEMPTS]
     if not files:
-      self.show(f"GitHub refused {len(unsent)} files" if unsent else "Up to date")
+      self.show(f"{len(unsent)} files failed" if unsent else "Up to date")
       return IDLE_WAIT
     if not self.network_allowed():
+      self.failures = 0
       self.show(f"{len(files)} files waiting for a network")
       return IDLE_WAIT
 
     self.show(f"{len(files)} files to go")
     self.session.headers['Authorization'] = f'Bearer {token}'
     try:
-      self.upload(files[0])
+      self.upload(min(files, key=lambda f: self.attempts[f]))  # one that keeps failing doesn't hold up the rest
     except Interrupted:
       return 0.0
-    except requests.RequestException:  # the link dropped: go on as soon as it's back
+    except requests.RequestException:
       cloudlog.exception("github_uploader: no answer")
-      return IDLE_WAIT
+      self.show("No answer from GitHub")
+      return self.backoff(MAX_LINK_WAIT)
     except GithubError as e:
       self.show(str(e))
-      if isinstance(e, FileRefused):
-        self.refused[files[0]] += 1
-      self.failures += 1
-      return min(max(e.wait, IDLE_WAIT * 2 ** self.failures), MAX_WAIT)
+      return max(e.wait, self.backoff(MAX_WAIT))
     self.failures = 0
     return GAP
 

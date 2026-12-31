@@ -19,7 +19,7 @@ BLOCKED_PARAMS = {
   "DoUninstall",
   "GithubUploadMetered",  # Spends mobile data
   "GithubUploads",  # Sends drives off the device
-  "GithubUploadVideo",
+  "GithubUploadVideo",  # Can add the driver camera
   "GithubUsername",  # Could grant SSH access
   "GithubSshKeys",   # Direct SSH key injection
   "HasAcceptedTerms",
