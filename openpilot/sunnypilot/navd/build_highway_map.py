@@ -6,7 +6,6 @@ Input: Overpass JSON ("out geom tags") of motorway, trunk and their links, or a 
 import argparse
 import gzip
 import json
-from collections import Counter
 from itertools import pairwise
 
 import numpy as np
