@@ -186,7 +186,7 @@ class TestStreetGuide(OpenpilotTestCase):
   def test_stays_up_between_lights(self):
     guidances = self.drive((0, 0.05), (0, 3.9))
     self.assertTrue(all(guidances[20:]))
-    self.assertIn(True, [guidance.here for guidance in guidances[20:] if guidance is not None])
+    self.assertTrue(any(guidance is not None and guidance.here for guidance in guidances[20:]))
 
   def test_arrows_up_to_the_light(self):
     city = City([way(1, 'Main Street', [(0, 0), (0, 0.9)], oneway='yes', **{'turn:lanes': 'left|through'}),

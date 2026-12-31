@@ -239,27 +239,28 @@ class StreetGuide:
     """What to show, or None when the position isn't clear."""
     if self.match is None or not self.steady or self.map.is_highway(self.match.edge):
       return None
+    along = self.match.along
     path, turns = self._path_ahead(self.match.edge)
     reach = max(TURN_DISTANCE, speed * TURN_TIME)
-    return self._at_junction(path, turns, reach) or self._on_street(path, turns, reach)
+    return self._at_junction(path, along, turns, reach) or self._on_street(path, along, turns, reach)
 
-  def _on_street(self, path: list[int], turns: list[Turn], reach: float) -> StreetGuidance | None:
+  def _on_street(self, path: list[int], along: float, turns: list[Turn], reach: float) -> StreetGuidance | None:
     street = path[0]
     name = self.map.street_name(street)
     if not name:
       return None
     result = StreetGuidance(name, 0.0, street, lanes=[UNKNOWN] * self.map.lanes[street], here=True)
     if turns:
-      distance = sum(self.map.length[e] for e in path[:turns[0].approach + 1]) - self.match.along
+      distance = sum(self.map.length[e] for e in path[:turns[0].approach + 1]) - along
       if distance < reach and self._is_certain(path, turns[0].exit):
         result.next_turn, result.distance = turns[0].side, distance
     return result
 
-  def _at_junction(self, path: list[int], turns: list[Turn], reach: float) -> StreetGuidance | None:
+  def _at_junction(self, path: list[int], along: float, turns: list[Turn], reach: float) -> StreetGuidance | None:
     """The lanes for the next turn or light, or None when any lane will do."""
-    on_route = self.route is not None and self.match.edge in self.route
+    on_route = self.route is not None and path[0] in self.route
     turn = turns[0] if turns else None
-    distance = -self.match.along
+    distance = -along
     last_light = -math.inf
     for i, edge in enumerate(path):
       distance += self.map.length[edge]
