@@ -66,6 +66,7 @@ class UIStateSP:
     self.rainbow_path: bool = False
     self.road_name_toggle: bool = False
     self.highway_lane_guide: bool = False
+    self.lane_highlight: bool = False
     self.tesla_route_status: str | None = None
     self.home_route_status: str | None = None
     self.rocket_fuel: bool = False
@@ -157,6 +158,7 @@ class UIStateSP:
     self.rainbow_path = self.params.get_bool("RainbowMode")
     self.road_name_toggle = self.params.get_bool("RoadNameToggle")
     self.highway_lane_guide = self.params.get_bool("HighwayLaneGuide")
+    self.lane_highlight = self.params.get_bool("HighwayLaneHighlight")
     self.tesla_route_status = self.params.get("TeslaRouteStatus")
     self.home_route_status = self.params.get("HomeRouteStatus")
     self.rocket_fuel = self.params.get_bool("RocketFuel")

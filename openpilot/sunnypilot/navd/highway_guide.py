@@ -29,6 +29,12 @@ class Guidance:
   exit_ref: str = ''
   exit_name: str = ''
   exit_on_route: bool = False  # the exit shown is the one to take
+  highlight: int | None = None  # the lane to color on the road, from the car's own, negative to the left
+
+
+def nearest_lane(lane: int, target: set[int]) -> int:
+  """Lanes to the nearest of the target ones, negative to the left."""
+  return min((other - lane for other in target), key=abs)
 
 
 class HighwayGuide:
@@ -111,6 +117,11 @@ class HighwayGuide:
     junctions = [j for j in junctions if all(e.is_highway or e.is_link for e in (j.taken, *j.others))]
     if on_route:
       self._prepare(result, junctions, speed)
+      if result.lane is not None and result.target and self.estimator.certain:
+        change = nearest_lane(result.lane, result.target)
+        # don't lead into an HOV lane
+        if not (change and edge.hov_left and result.lane + change == 0):
+          result.highlight = change
     # the way off the main road to take, else the next exit passed
     leaving = next(((j, j.taken) for j in junctions if j.taken is not self.map.main_branch(j.into)), None)
     shown = leaving or next(((j, e) for j in junctions for e in j.others if e.is_link), None)
@@ -141,7 +152,7 @@ class HighwayGuide:
       self._prompted = None
       return
 
-    changes = min((lane - result.lane for lane in target), key=abs) if result.lane is not None else 0
+    changes = nearest_lane(result.lane, target) if result.lane is not None else 0
     lead = max(speed * (SETTLE_TIME + LANE_CHANGE_TIME * max(abs(changes), 1)), MIN_PROMPT_DISTANCE)
     # once shown it stays, though the lane changes left get fewer
     result.prompt = first.distance < lead or first.into is self._prompted

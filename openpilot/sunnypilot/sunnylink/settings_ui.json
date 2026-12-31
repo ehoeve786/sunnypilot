@@ -1394,6 +1394,22 @@
               ]
             },
             {
+              "key": "HighwayLaneHighlight",
+              "widget": "toggle",
+              "title": "Highway Lane Highlight (Beta)",
+              "description": "Colors the lane to be in for your route on the road itself, on highways around Vancouver. Arrows point sideways when it is more than one lane over. Needs a destination, and stays blank when your lane isn't certain. It never steers or changes lanes. Always check the road yourself.",
+              "visibility": [
+                {
+                  "type": "not",
+                  "condition": {
+                    "type": "capability",
+                    "field": "device_type",
+                    "equals": "mici"
+                  }
+                }
+              ]
+            },
+            {
               "key": "StandstillTimer",
               "widget": "toggle",
               "title": "Standstill Timer",

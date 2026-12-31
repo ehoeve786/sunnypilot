@@ -532,6 +532,8 @@ struct HighwayGuideSP @0xc2243c65e0340384 {
   exitRef @7 :Text;
   exitName @8 :Text;
   exitOnRoute @9 :Bool;  # the exit to take
+  highlight @10 :Bool;  # the lane is certain enough to color one on the road
+  highlightLane @11 :Int8;  # that lane, from the car's, negative to the left
 }
 
 struct CustomReserved12 @0x9ccdc8676701b412 {

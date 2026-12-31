@@ -112,6 +112,21 @@ class TestLaneEstimator(OpenpilotTestCase):
       self.look(estimator, DT, True, True, center, None, None)
     self.assertEqual(estimator.lane, 2)
 
+  def test_certain_only_after_a_steady_view(self):
+    estimator = LaneEstimator()
+    estimator.set_edge(road(4))
+    self.assertFalse(estimator.certain)
+    self.look(estimator, 10, *view(1, 4))
+    self.assertTrue(estimator.certain)
+    for center in (1.7, -1.7):
+      self.look(estimator, DT, True, True, center, None, None)
+    self.assertEqual(estimator.lane, 2)
+    self.assertFalse(estimator.certain)
+    self.look(estimator, 5, *view(2, 4))
+    self.assertTrue(estimator.certain)
+    self.look(estimator, 1, *view(0, 4))  # doesn't fit
+    self.assertFalse(estimator.certain)
+
   def test_nothing_carries_over_a_reset(self):
     estimator = LaneEstimator()
     estimator.reset(road(2))
@@ -204,10 +219,20 @@ class TestHighwayGuide(OpenpilotTestCase):
     self.assertTrue(guidance)
     self.assertTrue(all(g.changes == 0 for g in guidance if g.lane is not None))
 
+  def test_highlights_the_lane_for_the_route(self):
+    for lane_from_right in (0, 3):
+      highlighted = [g for g in self.drive(SFU, lane_from_right) if g.highlight is not None]
+      self.assertTrue(highlighted)
+      for g in highlighted:
+        assert g.lane is not None and g.highlight is not None
+        self.assertIn(g.lane + g.highlight, g.target)
+        if g.prompt:
+          self.assertEqual(g.highlight, g.changes)
+
   def test_only_information_without_a_destination(self):
     guidance = self.drive(None, 1)
     self.assertTrue(any(g.exit_ref == '37' for g in guidance))
-    self.assertFalse(any(g.prompt or g.changes or g.exit_on_route for g in guidance))
+    self.assertFalse(any(g.prompt or g.changes or g.exit_on_route or g.highlight is not None for g in guidance))
 
   def test_lane_survives_a_slip_onto_a_ramp(self):
     before, ramp, main = next((e, r, m) for e in self.map.edges if e.road == 'motorway' and e.lanes == 3 and len(self.map.branches(e)) == 2
@@ -246,9 +271,11 @@ class TestHighwayGuide(OpenpilotTestCase):
     self.assertEqual(seen, {True, False})
 
   def test_message(self):
-    guidance = next(g for g in self.drive(SFU, 3) if g.changes)
+    guidance = next(g for g in self.drive(SFU, 3) if g.highlight)
     msg = make_message(guidance)
     self.assertTrue(msg.valid)
     self.assertEqual(msg.highwayGuideSP.laneChanges, guidance.changes)
     self.assertEqual(list(msg.highwayGuideSP.targetLanes), sorted(guidance.target))
+    self.assertTrue(msg.highwayGuideSP.highlight)
+    self.assertEqual(msg.highwayGuideSP.highlightLane, guidance.highlight)
     self.assertFalse(make_message(None).valid)
