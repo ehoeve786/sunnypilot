@@ -105,7 +105,7 @@ class StreetGuide:
       self._last_name = '' if moving else self.map.name_beside(point)
       self._last_heading = None
       return
-    name = self.map.street_name(self.match.edge)
+    name = self.map.street_name(self.match.edge) if not self.map.is_highway(self.match.edge) else ''
     if self.steady and name:
       self._last_name, self._last_heading, self._since_name = name, self.match.heading, 0.0
       return
