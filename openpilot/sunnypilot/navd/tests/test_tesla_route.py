@@ -4,6 +4,7 @@ import socket
 import struct
 import threading
 from types import SimpleNamespace
+from typing import Any
 
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -39,7 +40,7 @@ class FakeCar:
     self.requests: list[bytes] = []
 
   def answer(self, raw: bytes) -> list[bytes]:
-    message = Message(raw)
+    message: Any = Message(raw)
     if message.get_bytes(7) is None:
       self.paired = True
       self.requests.append(b"pair")
@@ -116,9 +117,9 @@ class TestProtocol(OpenpilotTestCase):
     self.assertEqual(local_name("5YJS0000000000000"), "S1a87a5a75f3df858C")
 
   def test_only_asks_for_the_read_only_role(self):
-    message = Message(pair_request(bytes(65)))
+    message: Any = Message(pair_request(bytes(65)))
     signed = message.sub(1)
-    operation = Message(signed.get_bytes(2)).sub(16)
+    operation: Any = Message(signed.get_bytes(2)).sub(16)
     self.assertEqual(operation.sub(5).get_int(4), 5)  # ROLE_VEHICLE_MONITOR
     self.assertEqual(signed.get_int(3), 2)  # needs the key card
 

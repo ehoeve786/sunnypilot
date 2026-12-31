@@ -6,7 +6,6 @@ unconnected device once a second, which breaks BlueZ connections while they are 
 import contextlib
 import ctypes
 import errno
-import os
 import select
 import socket
 import struct
@@ -110,7 +109,7 @@ def open_socket(address: str, kind: int) -> socket.socket:
       raise OSError(error, "connect")
   except OSError as e:
     sock.close()
-    raise CarError(f"{e.strerror}: {os.strerror(e.errno)}") from None
+    raise CarError(f"{e.strerror}: {errno.errorcode.get(e.errno or 0)}") from None
   return sock
 
 
