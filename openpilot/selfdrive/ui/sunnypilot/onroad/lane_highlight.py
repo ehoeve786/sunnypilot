@@ -79,7 +79,7 @@ class LaneHighlight:
       self._arrows = self._arrow_shapes(renderer, center, target)
     else:
       outer = width.min() / 2 - LINE_MARGIN
-      half = min(SIDE_WIDTH, outer - renderer._path_half_width) / 2
+      half = (SIDE_WIDTH if lane else min(SIDE_WIDTH, outer - renderer._path_half_width)) / 2
       self._sides = [renderer._map_line_to_polygon(center + [0.0, y, 0.0], half, 0.0, last, length) for y in (half - outer, outer - half)]
     return True
 

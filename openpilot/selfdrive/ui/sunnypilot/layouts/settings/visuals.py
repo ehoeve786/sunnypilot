@@ -68,7 +68,7 @@ class VisualsLayout(Widget):
         lambda: tr("Highway Lane Highlight (Beta)"),
         tr("Colors the lane to be in for your route on the road itself, on highways around Vancouver. " +
            "Arrows point sideways when it is more than one lane over. Stays blank when your lane isn't certain. " +
-           "Needs a destination, see Route From the Car under Vehicle." +
+           "Needs a destination, on a Tesla from Route From the Car under Vehicle." +
            "<br>It never steers or changes lanes. Always check the road yourself."),
         None,
       ),

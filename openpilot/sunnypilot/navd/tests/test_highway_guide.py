@@ -250,13 +250,16 @@ class TestHighwayGuide(OpenpilotTestCase):
         assert g.lane is not None
         self.assertTrue(g.lane + g.changes in g.target)
 
-  def test_lanes_after_a_left_exit(self):
+  def test_two_junctions_with_a_left_exit(self):
     def junction(distance, lanes, stay):
       into = next(e for e in self.map.edges if e.lanes == lanes and len(self.map.branches(e)) == 2 and self.map.lanes_to(e, self.map.main_branch(e)) == stay)
       return Branch(distance, into, self.map.main_branch(into), [], stay)
-    guidance = Guidance(lanes=5)
-    HighwayGuide(self.map)._prepare(guidance, [junction(300, 5, {1, 2, 3, 4}), junction(700, 4, {0, 1, 2})], SPEED)
-    self.assertEqual(guidance.target, {1, 2, 3})
+    left_exit = 5, {1, 2, 3, 4}
+    # a lane that joins between the two makes it five again
+    for first, second in ((left_exit, (4, {0, 1, 2})), ((5, {0, 1, 2, 3}), left_exit)):
+      guidance = Guidance(lanes=5)
+      HighwayGuide(self.map)._prepare(guidance, [junction(300, *first), junction(700, *second)], SPEED)
+      self.assertEqual(guidance.target, {1, 2, 3})
 
   def test_only_information_without_a_destination(self):
     guidance = self.drive(None, 1)

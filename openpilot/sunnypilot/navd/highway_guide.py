@@ -129,14 +129,16 @@ class HighwayGuide:
   def _prepare(self, result: Guidance, junctions: list[Branch], speed: float):
     """Fill in the lanes for the route and the lane changes left."""
     first: Branch | None = None
-    lanes = list(range(result.lanes))  # of this road, that stay on the route past the junctions so far
+    lanes = list(range(result.lanes))  # of this road, that stay on the route
     for junction in junctions:
       if first is not None and junction.distance - first.distance > CLOSE_JUNCTIONS:
         break
-      staying = self._lanes_here(len(lanes), junction, junction.lanes)
+      # when just those lanes reach the junction they count from there, else from this road
+      here = lanes if junction.into.lanes == len(lanes) else range(result.lanes)
+      staying = {here[lane] for lane in self._lanes_here(len(here), junction, junction.lanes)}.intersection(lanes)
       if staying and len(staying) < len(lanes):
         first = first or junction
-        lanes = [lanes[lane] for lane in sorted(staying)]
+        lanes = sorted(staying)
     if first is None:
       self._prompted = None
       return
