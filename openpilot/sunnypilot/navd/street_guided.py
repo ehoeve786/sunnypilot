@@ -23,7 +23,7 @@ class StreetGuided:
     self._junction: int | None = None  # the street before the light or turn that's shown
     self._street: int | None = None
 
-  def update(self, view: View | None, offer: tuple[int, int], speed: float, dt: float) -> tuple[StreetGuidance | None, int | None]:
+  def update(self, view: View | None, offer: tuple[int, int], signal: int, speed: float, dt: float) -> tuple[StreetGuidance | None, int | None]:
     """What to show and the lane the car is in."""
     guidance = self.guide.guidance(speed)
     street_map, last, last_junction = self.guide.map, self._street, self._junction
@@ -36,7 +36,7 @@ class StreetGuided:
       self.finder.reset()
     crossed = last_junction is not None and last_junction != self._junction and not self.guide.is_ahead(last_junction)
     lanes = Lanes(tuple(guidance.lanes), street_map.lanes[street], street_map.is_oneway(street))
-    self.finder.update(lanes, view, offer, speed, dt, crossed)
+    self.finder.update(lanes, view, offer, signal, speed, dt, crossed)
     return guidance, self.finder.lane
 
 
@@ -80,12 +80,13 @@ def main():
       destination = params.get("NavDestination")
       guided.guide.set_destination((destination['latitude'], destination['longitude']) if destination else None)
 
-    gps, speed = sm['gpsLocationSP'], sm['carState'].vEgo
+    gps, car_state = sm['gpsLocationSP'], sm['carState']
+    speed, signal = car_state.vEgo, car_state.rightBlinker - car_state.leftBlinker
     if sm.valid['gpsLocationSP'] and sm.alive['gpsLocationSP'] and gps.hasFix:
       guided.guide.update(gps.latitude, gps.longitude, gps.bearingDeg, speed, DT)
     else:
       guided.guide.lose_position()
-    shown = guided.update(read_view(sm['modelV2']), offer.read(DT) if offer is not None else NO_OFFER, speed, DT)
+    shown = guided.update(read_view(sm['modelV2']), offer.read(DT) if offer is not None else NO_OFFER, signal, speed, DT)
     pm.send('streetGuideSP', make_message(*shown))
 
 

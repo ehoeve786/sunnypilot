@@ -2,6 +2,7 @@ import json
 import lzma
 import os
 import tempfile
+from dataclasses import replace
 from unittest import mock
 
 import numpy as np
@@ -9,7 +10,7 @@ import numpy as np
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.sunnypilot.navd.build_street_map import pack
 from openpilot.sunnypilot.navd.highway_map import METERS_PER_DEGREE
-from openpilot.sunnypilot.navd.lane_arrows import BUS, LEFT, RIGHT, STRAIGHT, UNKNOWN, lanes_to
+from openpilot.sunnypilot.navd.lane_arrows import BUS, LEFT, RIGHT, STRAIGHT, UNKNOWN, lanes_to, only_turns
 from openpilot.sunnypilot.navd.street_guide import StreetGuidance, StreetGuide
 from openpilot.sunnypilot.navd.street_guided import StreetGuided, make_message
 from openpilot.sunnypilot.navd.street_lane import CERTAIN, LANE_WIDTH, NO_OFFER, LaneFinder, Lanes, View, probabilities, seen
@@ -167,6 +168,11 @@ class TestStreetGuide(OpenpilotTestCase):
     self.assertEqual(lanes_to(['', BUS, ''], STRAIGHT), {0, 2})
     self.assertEqual(lanes_to(['through', '', ''], RIGHT), {2})  # nothing says it isn't allowed
     self.assertEqual(lanes_to(['through', 'through'], RIGHT), set())
+
+  def test_only_turns(self):
+    lanes = ['left', 'left;through', 'left;right', '', UNKNOWN, 'slight_right', BUS]
+    self.assertEqual([only_turns(lane, LEFT) for lane in lanes], [True] + [False] * 6)
+    self.assertEqual([only_turns(lane, RIGHT) for lane in lanes], [False] * 5 + [True, False])
 
   def test_turn_with_lanes_on_the_map(self):
     shown = self.drive((0, 2.1), (0, 2.95), (0.8, 3))
@@ -457,10 +463,10 @@ LEFT_ONLY, RIGHT_ONLY, BOTH = (1, -1), (-1, 1), (1, 1)
 
 
 class TestLaneFinder(OpenpilotTestCase):
-  def find(self, lanes: Lanes, view: View | None, offer=NO_OFFER, seconds: float = 8.0, finder: LaneFinder | None = None) -> LaneFinder:
-    finder = finder or LaneFinder()
+  def find(self, lanes: Lanes, view: View | None, offer=NO_OFFER, signal: int = 0, seconds: float = 8.0) -> LaneFinder:
+    finder = LaneFinder()
     for _ in np.arange(0, seconds, DT):
-      finder.update(lanes, view, offer, SPEED, DT)
+      finder.update(lanes, view, offer, signal, SPEED, DT)
     return finder
 
   def test_oneway(self):
@@ -481,7 +487,7 @@ class TestLaneFinder(OpenpilotTestCase):
   def test_holds_at_a_red_light(self):
     finder = self.find(ONEWAY, look(1, 1), BOTH)
     for _ in range(600):
-      finder.update(ONEWAY, look(0, 2), NO_OFFER, 0.0, DT)
+      finder.update(ONEWAY, look(0, 2), NO_OFFER, 0, 0.0, DT)
     self.assertEqual(finder.lane, 1)
 
   def test_follows_a_lane_change(self):
@@ -489,30 +495,71 @@ class TestLaneFinder(OpenpilotTestCase):
       with self.subTest(change=change):
         finder = self.find(ONEWAY, look(1, 1), BOTH)
         for center in np.array([0.0, -0.5, -1.0, -1.4, 1.4]) * change:
-          finder.update(ONEWAY, look(1, 1, center=float(center)), NO_OFFER, SPEED, DT)
+          finder.update(ONEWAY, look(1, 1, center=float(center)), NO_OFFER, 0, SPEED, DT)
         self.assertEqual(int(finder._belief.argmax()), 1 + change)
 
-  def test_turn_bay_ahead(self):
-    # two lanes here, and one more on the left at the junction
-    lanes = Lanes(('left', '', ''), 2, True)
-    left, right = lanes.beside
-    self.assertEqual((left.tolist(), right.tolist()), ([0, 0, 1], [2, 1, 0]))
-    self.assertEqual(self.find(lanes, look(1, 0), LEFT_ONLY).lane, 2)
-    left, right = Lanes(('', '', 'right'), 2, True).beside
-    self.assertEqual((left.tolist(), right.tolist()), ([0, 1, 2], [1, 0, 0]))
+  def test_signaled_lane_change(self):
+    small = [0.0, -0.6, 0.5]  # m, too small a swing by itself
+    for signal, change in ((RIGHT, 1), (0, 0), (LEFT, 0)):
+      with self.subTest(signal=signal):
+        finder = self.find(ONEWAY, look(1, 1), BOTH)
+        for center in small:
+          finder.update(ONEWAY, look(1, 1, center=center), NO_OFFER, signal, SPEED, DT)
+        self.assertEqual(int(finder._belief.argmax()), 1 + change)
 
-  def test_turn_bays_on_both_sides(self):
-    for turns, left, right in (
-      (('left', '', '', 'right'), [0, 0, 1, 2], [2, 1, 0, 0]),
-      (('left', '', '', 'right', 'right'), [0, 0, 1, 2, 3], [2, 1, 0, 0, 0]),
-      (('left;through', '', 'right'), [0, 1, 2], [1, 0, 0]),
-      (('left', '', 'right'), [0, 0, 1], [2, 1, 0]),  # can't be told, so the left one opens
+  def test_signal_left_on_after_a_turn(self):
+    finder = self.find(ONEWAY, look(1, 1), BOTH)
+    finder.reset()
+    for signal, change in ((RIGHT, 0), (0, 0), (RIGHT, 1)):
+      for center in (0.0, -0.6, 0.5):
+        seen_change = finder._lane_change(center, signal, SPEED)
+        finder._time += DT
+      self.assertEqual(seen_change, change)
+      finder._centers.clear()
+
+  def test_bays(self):
+    for turns, here, bays in (
+      (('left', '', ''), 2, [(1, 0)]),
+      (('', '', 'right'), 2, [(0, 1)]),
+      (('', ''), 2, [(0, 0)]),
+      (('left', '', '', 'right'), 2, [(1, 1)]),
+      (('left', '', '', 'right', 'right'), 2, [(1, 2)]),
+      (('left', '', 'right'), 2, [(0, 1), (1, 0)]),  # either one
+      (('left', 'left', 'through;right'), 2, [(0, 1), (1, 0)]),
+      (('left', 'right', 'right'), 1, [(0, 2), (1, 1)]),
+      (('left', 'left', 'right'), 1, [(1, 1), (2, 0)]),
+      (('', '', ''), 2, [(0, 1), (1, 0)]),
+      (('left', '', 'right'), 0, [(1, 1)]),  # the map doesn't say
+      (('left', '', ''), 4, [(1, 0)]),
+      (('left', 'right'), 0, [(0, 0)]),
     ):
-      with self.subTest(turns=turns):
-        self.assertEqual([side.tolist() for side in Lanes(turns, 2, True).beside], [left, right])
+      with self.subTest(turns=turns, here=here):
+        self.assertEqual(Lanes(turns, here, True).bays, bays)
+
+  def test_lanes_beside_a_closed_bay(self):
     lanes = Lanes(('left', '', '', 'right'), 2, True)
-    self.assertEqual(lanes.origin.tolist(), [0, 0, 1, 1])
-    self.assertEqual(self.find(lanes, look(1, 0), LEFT_ONLY).lane, 2)
+    self.assertEqual([each.tolist() for each in lanes.beside(1, 1)], [[0, 0, 1, 2], [2, 1, 0, 0], [True, False, False, True]])
+    self.assertEqual([each.tolist() for each in lanes.beside(0, 0)], [[0, 1, 2, 3], [3, 2, 1, 0], [False] * 4])
+    self.assertEqual(lanes.origin(1).tolist(), [0, 0, 1, 1])
+    self.assertEqual(Lanes(('', '', 'right'), 2, True).origin(0).tolist(), [0, 1, 1])
+    self.assertEqual(Lanes(('', ''), 2, True).origin(0).tolist(), [0, 1])
+
+  def test_turn_bay_ahead(self):
+    # two lanes here, and one or more open before the junction
+    for turns, lane in ((('left', '', ''), 2), (('', '', 'right'), 1), (('left', '', '', 'right'), 2)):
+      with self.subTest(turns=turns):
+        self.assertEqual(self.find(Lanes(turns, 2, True), look(1, 0), LEFT_ONLY).lane, lane)
+
+  def test_unsure_which_side_opens(self):
+    lanes = Lanes(('left', 'left', 'through;right'), 2, True)
+    self.assertIsNone(self.find(lanes, look(1, 0), LEFT_ONLY).lane)
+    self.assertEqual(self.find(lanes, look(2, 0), LEFT_ONLY).lane, 2)
+
+  def test_stays_out_of_a_turn_bay(self):
+    lanes = Lanes(('left', 'through;right'), 1, False)
+    shoulder = replace(look(1, 0), right_edge=1.5 * LANE_WIDTH)  # as wide as a lane
+    self.assertEqual(self.find(lanes, shoulder).lane, 1)
+    self.assertEqual(self.find(lanes, shoulder, signal=LEFT).lane, 0)
 
   def test_carries_over(self):
     two = Lanes((UNKNOWN,) * 2, 2, True)
@@ -525,42 +572,37 @@ class TestLaneFinder(OpenpilotTestCase):
         count = len(before.at_junction)
         finder = self.find(before, look(lane, count - 1 - lane), (RIGHT_ONLY, BOTH, LEFT_ONLY)[(lane > 0) + (lane == count - 1)])
         self.assertEqual(finder.lane, lane)
-        finder.update(after, None, NO_OFFER, 0.0, DT, crossed)
+        finder.update(after, None, NO_OFFER, 0, 0.0, DT, crossed)
         self.assertEqual((finder.lane, int(finder._belief.argmax())), (expected_lane,) * 2)
 
   def test_starts_over_when_the_lanes_do_not_match(self):
     finder = self.find(Lanes((UNKNOWN,) * 3, 3, True), look(1, 1), BOTH)
-    finder.update(Lanes((UNKNOWN,) * 2, 2, True), None, NO_OFFER, SPEED, DT, crossed=True)
+    finder.update(Lanes((UNKNOWN,) * 2, 2, True), None, NO_OFFER, 0, SPEED, DT, crossed=True)
     self.assertIsNone(finder.lane)
 
   def test_starts_over_when_the_lane_ended(self):
     finder = self.find(Lanes((UNKNOWN,) * 3, 3, True), look(2, 0), LEFT_ONLY)
     self.assertEqual(finder.lane, 2)
-    finder.update(Lanes(('left', 'through'), 3, True), None, NO_OFFER, 0.0, DT)
+    finder.update(Lanes(('left', 'through'), 3, True), None, NO_OFFER, 0, 0.0, DT)
     self.assertLess(finder._belief.max(), CERTAIN)
 
   def test_lines_across_a_junction_are_no_lane_change(self):
     three = Lanes((UNKNOWN,) * 3, 3, True)
     finder = self.find(three, look(1, 1, center=-0.9), BOTH)
-    finder.update(three, look(1, 1, center=0.6), BOTH, SPEED, DT, crossed=True)
+    finder.update(three, look(1, 1, center=0.6), BOTH, 0, SPEED, DT, crossed=True)
     self.assertEqual(finder.lane, 1)
-
-  def test_origin(self):
-    for lanes, origin in ((Lanes(('left', '', ''), 2, True), [0, 0, 1]), (Lanes(('', '', 'right'), 2, True), [0, 1, 1]), (Lanes(('', ''), 2, True), [0, 1])):
-      with self.subTest(lanes):
-        self.assertEqual(lanes.origin.tolist(), origin)
 
   def test_reversing(self):
     finder = self.find(ONEWAY, look(1, 1), BOTH)
     for _ in range(50):
-      finder.update(ONEWAY, look(1, 1), BOTH, -2.0, DT)
+      finder.update(ONEWAY, look(1, 1), BOTH, 0, -2.0, DT)
     self.assertEqual(finder.lane, 1)
 
   def test_starts_over(self):
     finder = self.find(ONEWAY, look(0, 2), RIGHT_ONLY)
     finder.reset()
     self.assertIsNone(finder.lane)
-    finder.update(TWOWAY, None, NO_OFFER, SPEED, DT)
+    finder.update(TWOWAY, None, NO_OFFER, 0, SPEED, DT)
     self.assertLess(finder._belief.max(), CERTAIN)
 
   def test_forgets_the_lines_of_the_last_junction(self):
@@ -568,11 +610,11 @@ class TestLaneFinder(OpenpilotTestCase):
     finder.reset()
     fresh = LaneFinder()
     for each in (finder, fresh):
-      each.update(ONEWAY, look(1, 1, center=0.6), BOTH, SPEED, DT)
+      each.update(ONEWAY, look(1, 1, center=0.6), BOTH, 0, SPEED, DT)
     self.assertEqual(finder._belief.tolist(), fresh._belief.tolist())
 
   def test_probabilities(self):
-    result = probabilities(seen(ONEWAY, look(1, 1), BOTH))
+    result = probabilities(seen(ONEWAY, look(1, 1), BOTH, 0))
     self.assertAlmostEqual(float(result.sum()), 1.0)
     self.assertEqual(int(result.argmax()), 1)
 
@@ -583,7 +625,7 @@ class TestStreetGuided(OpenpilotTestCase):
     lanes = []
     for north in np.arange(0.05, 1.5, SPEED * DT / BLOCK):
       guided.guide.update(*place(0, north), 0, SPEED, DT)
-      guidance, lane = guided.update(look(3, 0), LEFT_ONLY, SPEED, DT)
+      guidance, lane = guided.update(look(3, 0), LEFT_ONLY, 0, SPEED, DT)
       lanes.append((north, lane, guidance))
     self.assertTrue(any(lane == 1 for north, lane, _ in lanes if north < 0.95))
     self.assertFalse(any(lane == 0 for _, lane, _ in lanes))
@@ -597,7 +639,7 @@ class TestStreetGuided(OpenpilotTestCase):
     shown = []
     for i in range(35):
       guided.guide.update(*place(0, 0.2 + i * SPEED * DT / BLOCK), 0, SPEED, DT)
-      guidance, lane = guided.update(look(1, 1), BOTH, SPEED * (2 if i < 30 else 1), DT)
+      guidance, lane = guided.update(look(1, 1), BOTH, 0, SPEED * (2 if i < 30 else 1), DT)
       shown.append((guidance is not None and guidance.here, lane))
     self.assertEqual(shown[29:31], [(False, 1), (True, 1)])
 

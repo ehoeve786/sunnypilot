@@ -14,6 +14,10 @@ def goes(lane: str, side: int) -> bool:
   return any(arrow.endswith(SIDE[side]) and not arrow.startswith('merge') for arrow in arrows)
 
 
+def only_turns(lane: str, side: int) -> bool:
+  return goes(lane, side) and not goes(lane, STRAIGHT) and not goes(lane, -side)
+
+
 def lanes_to(lanes: list[str], side: int) -> set[int]:
   """Lanes that go to a side. Empty when the map gives none."""
   serving = {i for i, lane in enumerate(lanes) if goes(lane, side)}
