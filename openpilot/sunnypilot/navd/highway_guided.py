@@ -59,7 +59,7 @@ def main():
       guide.lose_position()
     left_lane, right_lane = (flags.dasLeftLane, flags.dasRightLane) if flags.dasLanesValid else (None, None)
     guide.update_lane(DT, left_lane, right_lane, *read_model(sm['modelV2']))
-    pm.send('highwayGuideSP', make_message(guide.guidance(car.vEgo)))
+    pm.send('highwayGuideSP', make_message(guide.guidance()))
 
 
 if __name__ == "__main__":

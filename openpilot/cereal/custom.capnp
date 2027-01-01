@@ -542,7 +542,7 @@ struct HighwayGuideSP @0xc2243c65e0340384 {
   exitName @8 :Text;
   exitOnRoute @9 :Bool;  # the exit to take
   highlight @10 :Bool;  # the car's lane is certain enough to color the nearest one on the road
-  junctionDistance @11 :Float32;  # m to where the target lanes of the route part from the others, 0 without
+  junctionDistance @11 :Float32;  # m to where the lanes to cross part, of the car's and the two beside it on that side, 0 without
   mapped @12 :Bool;  # those lanes are on the map as such, not worked out from the number of lanes
 }
 
