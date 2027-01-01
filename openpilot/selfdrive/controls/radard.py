@@ -17,6 +17,7 @@ from opendbc.car import structs
 from opendbc.car.hyundai.values import HyundaiFlags
 from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP
 
+from openpilot.sunnypilot.selfdrive.controls.lib.lead_closing import LeadClosing
 
 # Default lead acceleration decay set to 50% at 1s
 _LEAD_ACCEL_TAU = 1.5
@@ -200,6 +201,7 @@ class RadarD:
     self.tracks: dict[int, Track] = {}
     self.kalman_params = KalmanParams(DT_MDL)
     self.lead_prob_filters = [FirstOrderFilter(0.0, 0.2, DT_MDL) for _ in range(2)]
+    self.lead_closing = [LeadClosing(), LeadClosing()] if CP.brand == "tesla" else []
 
     self.v_ego = 0.0
     self.v_ego_hist = deque([0.0], maxlen=int(round(delay / DT_MDL))+1)
@@ -261,6 +263,8 @@ class RadarD:
                                           self.CP, self.CP_SP, low_speed_override=True)
       self.radar_state.leadTwo = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[1], model_v_ego, self.lead_prob_filters[1].x,
                                           self.CP, self.CP_SP, low_speed_override=False)
+      for closing, lead, lead_msg in zip(self.lead_closing, (self.radar_state.leadOne, self.radar_state.leadTwo), leads_v3, strict=False):
+        closing.correct(lead, lead_msg.xStd[0], self.v_ego)
 
   def publish(self, pm: messaging.PubMaster):
     assert self.radar_state is not None

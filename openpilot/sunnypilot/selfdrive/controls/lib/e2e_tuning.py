@@ -1,5 +1,6 @@
 import numpy as np
 
+from opendbc.car import rate_limit
 from openpilot.cereal import log
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
@@ -26,6 +27,10 @@ MIN_LEAD_PROB = 0.5
 MAX_LAT_ACCEL = 1.5  # m/s^2, neither boost in curves
 BOOST_RISE, BOOST_FALL = 1.0, 2.5  # m/s^3; the boost drops at once when the model brakes
 
+# coming up on a slower lead: no speeding up past the model's own ask
+CLOSING_BP = [-3.0, -1.0]  # m/s, lead speed minus ours: no boost, full boost
+CLOSING_RISE, CLOSING_FALL = 2.0, 0.7  # 1/s
+
 
 def follow_accel_max(personality):
   return 0.5 if personality == Personality.aggressive else 0.3 if personality == Personality.relaxed else 0.4
@@ -41,12 +46,21 @@ class E2ETuning:
 
   def reset(self):
     self.boost = 0.0
+    self.closing = 0.0
 
   def update(self, sm, v_ego, a_model, a_mpc, a_cruise, v_cruise):
     target = self.boost_target(sm, v_ego, a_model, a_mpc, a_cruise, v_cruise)
     fall = self.boost if a_model < ACCEL_INTENT_BP[0] else BOOST_FALL * DT_MDL
     self.boost = float(np.clip(target, self.boost - fall, self.boost + BOOST_RISE * DT_MDL))
     return a_model + self.boost
+
+  def hold_back(self, sm, a_model, a_boosted):
+    """Take every boost back out of a_boosted while closing in on a slower lead, unless changing lanes to pass it."""
+    lead = sm['radarState'].leadOne
+    passing = sm['modelV2'].meta.laneChangeState in LANE_CHANGING
+    target = float(np.interp(lead.vRel, CLOSING_BP, [1.0, 0.0])) if lead.present and not passing else 0.0
+    self.closing = rate_limit(target, self.closing, -CLOSING_FALL * DT_MDL, CLOSING_RISE * DT_MDL)
+    return a_boosted - self.closing * max(a_boosted - a_model, 0.0)
 
   def boost_target(self, sm, v_ego, a_model, a_mpc, a_cruise, v_cruise):
     md = sm['modelV2']
