@@ -176,7 +176,7 @@ class TestLaneEstimator(OpenpilotTestCase):
     self.look(estimator, 10, *view(0, 3))
     estimator.set_edge(road(3))
     self.assertTrue(estimator.certain)
-    estimator.set_edge(road(4), lanes_joining=1)
+    estimator.set_edge(road(4))
     self.assertEqual(estimator.lane, 1)
     self.assertFalse(estimator.certain)
     self.look(estimator, 5, *view(1, 4))
@@ -203,7 +203,7 @@ class TestLaneEstimator(OpenpilotTestCase):
     self.look(estimator, 10, *view(2, 5))
     estimator.set_edge(road(3), {0, 1, 2})  # the two right lanes left
     self.assertEqual(estimator.lane, 0)
-    estimator.set_edge(road(4), {0, 1, 2}, lanes_joining=1)
+    estimator.set_edge(road(4), {0, 1, 2})
     self.assertEqual(estimator.lane, 1)
     estimator.reset(None)
     self.assertIsNone(estimator.lane)
@@ -217,13 +217,14 @@ class TestLaneEstimator(OpenpilotTestCase):
     estimator.set_edge(road(2))
     self.assertEqual(estimator.lane, 0)
 
-  def test_lanes_open_on_the_side_of_the_exit(self):
-    for left_exit, before, lane in ((False, 'motorway', 1), (True, 'motorway', 0), (False, 'motorway_link', 0)):
+  def test_lanes_that_open(self):
+    for left, chance in ((0, 1.0), (1, 1.0), (0, 0.8), (1, 0.9), (2, 1.0)):
       estimator = LaneEstimator()
-      estimator.set_edge(road(2, kind=before))
+      estimator.set_edge(road(2))
       self.look(estimator, 10, *view(0, 2))
-      estimator.set_edge(road(3), left_exit=left_exit)
-      self.assertEqual(int(estimator.belief.argmax()), lane)
+      estimator.set_edge(road(4), None, left, chance)
+      self.assertEqual(int(estimator.belief.argmax()), 2 - left)
+      self.assertGreater(estimator.belief.max(), 0.9 * chance)
       self.assertFalse(estimator.certain)
 
   def test_crosses_into_a_lane_before_the_map_has_it(self):
@@ -234,7 +235,7 @@ class TestLaneEstimator(OpenpilotTestCase):
       for center in (1.7 * side, -1.7 * side):
         self.look(estimator, DT, None, None, -center, None, None)
       self.look(estimator, wait, None, None, 0.0, None, None)
-      estimator.set_edge(road(3), left_exit=side < 0)
+      estimator.set_edge(road(3), None, int(side < 0), 0.8)
       self.assertEqual(int(estimator.belief.argmax()), now, (side, wait))
 
   def test_a_missing_lane_says_little_near_ramps(self):
@@ -404,14 +405,37 @@ class TestHighwayGuide(OpenpilotTestCase):
     self.assertEqual(self.map.continues(road(3), road(4)), ([0, 1, 2], True))
     with mock.patch.object(self.map, 'next_exit_left', return_value=True):
       self.assertEqual(self.map.continues(road(3), road(4)), ([1, 2, 3], True))
-    self.assertEqual(self.map.continues(road(1, kind='motorway_link'), road(3)), ([2], True))  # the road is on the left of a ramp
-    with mock.patch.object(self.map, 'lanes_joining', return_value=1):
-      self.assertEqual(self.map.continues(road(1, kind='motorway_link'), road(3)), ([2], False))
-      self.assertEqual(self.map.continues(road(1, kind='motorway_link'), road(2)), ([0], False))
     self.assertEqual(self.map.continues(road(3), road(2)), ([0, 1, 1], False))
-    self.assertEqual(self.map.continues(road(3, '||merge_to_left'), road(2)), ([0, 1, 1], True))
-    self.assertEqual(self.map.continues(road(3, 'merge_to_right||'), road(2)), ([0, 0, 1], True))
+    self.assertEqual(self.map.continues(road(3, '||merge_to_left'), road(2)), ([0, 1, None], True))
+    self.assertEqual(self.map.continues(road(3, 'merge_to_right||'), road(2)), ([None, 0, 1], True))
+    self.assertEqual(self.map.continues(road(3, 'merge_to_right||merge_to_left'), road(2)), ([0, 1, 1], False))
     self.assertEqual(self.map.continues(road(3), road(0)), ([], False))
+
+  def test_lanes_of_a_road_that_joins_are_on_its_side(self):
+    sides = Counter()
+    for before in self.map.edges:
+      others = [e for e in self.map.into[before.end] if e is not before]
+      after = self.map.main_branch(before)
+      if (not before.road.startswith('motorway') or after is None or len(others) != 1 or len(self.map.branches(before)) > 1 or
+          not before.lanes or not others[0].lanes or after.lanes != before.lanes + others[0].lanes or after not in self.map.branches(others[0])):
+        continue
+      back, beside = ([np.interp(e.length - 60, e.distance, e.points[:, i]) for i in (0, 1)] - e.points[-1] for e in (before, others[0]))
+      on_left = back[0] * beside[1] - back[1] * beside[0] < 0  # looking back along the road
+      lanes, known = self.map.continues(before, after)
+      self.assertEqual(lanes, [i + (others[0].lanes if on_left else 0) for i in range(before.lanes)])
+      self.assertTrue(known)
+      sides[before.is_link, on_left] += 1
+    self.assertEqual(len(sides), 4, sides)
+    self.assertEqual(self.map.opening(road(3), road(5), 2), (0, 0.8))
+
+  def test_goal_over_a_road_without_a_lane_count(self):
+    exit_edge = next(e for e in self.map.edges if e.road == 'motorway' and e.lanes == 3 and self.map.arrows_to(e) and len(self.map.branches(e)) == 2 and
+                     self.map.branches(e)[0] is self.map.main_branch(e) and self.map.lanes_to(e, self.map.branches(e)[1]) == {2})
+    main, ramp = self.map.branches(exit_edge)
+    for path in ([road(3), road(0), exit_edge], [road(3), road(0), road(0), exit_edge]):
+      goal = HighwayGuide(self.map)._goal(Branch(900.0, path, ramp, [main], {2}), {2})
+      assert goal is not None
+      self.assertEqual((goal.lanes, goal.left, goal.known), ({2}, [2, 1, 0], False))
 
   def test_every_exit_keeps_the_through_lanes_in_order(self):
     checked = 0
@@ -468,8 +492,7 @@ class TestHighwayGuide(OpenpilotTestCase):
       guidance = guide.guidance()
       assert guidance is not None
       self.assertEqual((guidance.target, guidance.changes, guidance.mapped), ({2}, changes, True))
-      # what comes first is the exit when the car is in its lanes
-      self.assertEqual(guidance.junction_distance < 300, lane > 2)
+      self.assertLess(guidance.junction_distance, 300)  # the one it passes first
 
   def test_not_certain_after_a_slip_onto_a_ramp(self):
     before = next(e for e in self.map.edges if e.road == 'motorway' and e.lanes == 4 and len(self.map.branches(e)) == 2 and
@@ -482,20 +505,35 @@ class TestHighwayGuide(OpenpilotTestCase):
       guide.estimator.reset(before)
       for _ in range(50):
         guide.update_lane(DT, *view(3 - lane, 4))
-      guide.route = route = [before, main]
       guide._change_edge(before, ramp)
       self.assertEqual(guide._doubt, doubt)
-      guide.route = [ramp]
       guide._change_edge(ramp, main)
-      self.assertIs(guide.route, route)
       self.assertEqual(guide._doubt, SLIP_TIME - doubt)  # in the exit lane it's the way back that doesn't fit
 
-  def test_a_slip_doesnt_bring_back_the_old_destination(self):
+  def test_back_to_the_last_route_after_a_slip(self):
     guide = HighwayGuide(self.map)
     guide.set_destination(SFU)
-    guide._split = self.map.edges[0], np.ones(1), [self.map.edges[0]]
+    guide.update_position(*HIGHWAY_1_EAST, SPEED)
+    assert guide.match is not None and guide.route is not None
+    route = guide.route
+    guide.route, guide._last_route = [self.map.edges[0]], route
+    guide._update_route()
+    self.assertIs(guide.route, route)
+    self.assertEqual(guide._off_route, 0)
     guide.set_destination(GUILDFORD)
-    self.assertIsNone(guide._split[2])
+    self.assertEqual(guide._last_route, [])
+
+  def test_the_lanes_stay_on_the_screen_between_lane_changes(self):
+    exit_edge = next(e for e in self.map.edges if e.road == 'motorway' and e.lanes == 4 and len(self.map.branches(e)) == 2 and
+                     self.map.branches(e)[0] is self.map.main_branch(e) and self.map.lanes_to(e, self.map.branches(e)[1]) == {3})
+    main, ramp = self.map.branches(exit_edge)
+    guide = HighwayGuide(self.map)
+    for lane, distance, shown, prompt, changes in (
+      (0, 6100.0, False, False, 0), (0, 5900.0, True, True, 3), (None, 5800.0, True, True, 0), (1, 5700.0, True, False, 2),
+      (1, 3900.0, True, True, 2), (2, 3500.0, True, False, 1), (2, 1900.0, True, True, 1), (3, 1500.0, True, True, 0)):
+      guidance = Guidance(lanes=4, lane=lane)
+      guide._prepare(guidance, [Branch(distance, [exit_edge], ramp, [main], {3})])
+      self.assertEqual((guidance.target, guidance.prompt, guidance.changes), ({3} if shown else set(), prompt, changes), distance)
 
   def test_no_highlight_right_after_leaving_the_route(self):
     guide = HighwayGuide(self.map)

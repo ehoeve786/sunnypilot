@@ -68,9 +68,9 @@ class LaneEstimator:
     elif self.lane is None or self.lane >= len(self.belief) or self.belief[self.lane] < HOLD:
       self.lane = None
 
-  def set_edge(self, edge: Edge, exit_lanes: set[int] | None = None, lanes_joining: int = 0, left_exit: bool = False):
+  def set_edge(self, edge: Edge, exit_lanes: set[int] | None = None, opened_left: int = 0, chance: float = 1.0):
     """Carry the belief over to the next piece of road. exit_lanes: lanes of the last one, from the left, that lead here.
-    left_exit: the next exit is on the left."""
+    opened_left, chance: as from HighwayMap.opening."""
     last, n = self.edge, edge.lanes
     if last is None or not last.lanes or not n:
       self.reset(edge)
@@ -84,27 +84,20 @@ class LaneEstimator:
       m = len(belief)
       if belief.sum() < 0.05:  # the car went where its lane doesn't lead: the lane was wrong
         belief = np.ones(m)
-    self.belief = self._resize(belief / belief.sum(), edge, last, min(lanes_joining, max(n - m, 0)), left_exit)
+    self.belief = self._resize(belief / belief.sum(), edge, last, opened_left, chance)
     if n != last.lanes:
       self._certain_time = 0.0
       self._outside = np.zeros(2)
     self.lane = None
     self._pick_lane()
 
-  def _resize(self, belief: np.ndarray, edge: Edge, last: Edge, joining: int, left_exit: bool) -> np.ndarray:
-    m, n = len(belief), edge.lanes
-    change = n - m
+  def _resize(self, belief: np.ndarray, edge: Edge, last: Edge, opened_left: int, chance: float) -> np.ndarray:
+    n = edge.lanes
+    change = n - len(belief)
     if change == 0:
       return belief
     if change > 0:
-      # lanes open on the side of the next exit, mostly the right; those of a merging ramp always do. From a ramp, the road is on the left
-      p_left = 0.9 if left_exit or (last.is_link and not edge.is_link) else 0.2
-      right = np.r_[np.zeros(change), belief]
-      left = np.r_[belief, np.zeros(change)]
-      # a car that crossed into the new lane before the map had it
-      right[change - 1:change + 1] = right[change] * np.array([self._outside[0], 1 - self._outside[0]])
-      left[m - 1:m + 1] = left[m - 1] * np.array([1 - self._outside[1], self._outside[1]])
-      new = right if joining == change else (1 - p_left) * right + p_left * left
+      new = chance * self._open(belief, change - opened_left, opened_left) + (1 - chance) * self._open(belief, opened_left, change - opened_left)
     else:
       p_right = 1.0 if last.ends_right else 0.0 if last.ends_left else 0.7
       # a car in a lane that ends moves over to the next one
@@ -113,6 +106,15 @@ class LaneEstimator:
       left[-1] += belief[n:].sum()
       new = p_right * right + (1 - p_right) * left
     return new / new.sum()
+
+  def _open(self, belief: np.ndarray, right: int, left: int) -> np.ndarray:
+    """With that many lanes more on each side. The car may have crossed into one before the map had it."""
+    new = np.r_[np.zeros(right), belief, np.zeros(left)]
+    for opened, last, beyond, outside in ((right, right, right - 1, self._outside[0]), (left, -left - 1, -left, self._outside[1])):
+      if opened:
+        new[beyond] = new[last] * outside
+        new[last] *= 1 - outside
+    return new
 
   def update(self, dt: float, left_lane: bool | None, right_lane: bool | None, center: float | None,
              left_gap: float | None, right_gap: float | None, ramps: tuple[bool, bool] = (False, False)):

@@ -5,7 +5,7 @@ from itertools import pairwise
 
 import numpy as np
 
-from openpilot.sunnypilot.navd.highway_map import EXIT_DISTANCE, Branch, Edge, HighwayMap, Match
+from openpilot.sunnypilot.navd.highway_map import Branch, Edge, HighwayMap, Match
 from openpilot.sunnypilot.navd.lane_estimator import LaneEstimator
 
 SHOW_DISTANCE = 2000.0  # m before a junction
@@ -66,9 +66,10 @@ class HighwayGuide:
     self.route: list[Edge] | None = None
     self._destination: tuple[float, float] | None = None
     self._off_route = 0
-    self._split: tuple[Edge, np.ndarray, list[Edge] | None] | None = None  # the last road before a junction, with the lane belief and the route then
+    self._split: tuple[Edge, np.ndarray] | None = None  # the last road before a junction and the lane belief on it
+    self._last_route: list[Edge] = []  # before the one it has now
     self._doubt = 0.0  # s left until the position is trusted again
-    self._due: list[Edge] = []  # the junctions it was time for
+    self._shown: list[Edge] = []  # the roads up to the junctions it was time for
     self._ramps = (False, False)
 
   def set_destination(self, destination: tuple[float, float] | None):
@@ -76,8 +77,7 @@ class HighwayGuide:
     if destination != self._destination:
       self._destination = destination
       self.route = None
-      if self._split is not None:
-        self._split = *self._split[:2], None
+      self._last_route = []
 
   def lose_position(self):
     self.match = None
@@ -109,9 +109,8 @@ class HighwayGuide:
       # the position slipped onto the other branch for a moment
       path = self.map.path(self._split[0], edge)
       if path is not None:
-        before, belief, self.route = self._split
-        self.estimator.reset(before, belief)
-        self._off_route, self._doubt = 0, 0.0
+        self.estimator.reset(*self._split)
+        self._doubt = 0.0
     if path is None:
       self.estimator.reset(edge)
       self._split = None
@@ -119,22 +118,25 @@ class HighwayGuide:
     for before, after in pairwise(path):
       lanes = self.map.lanes_to(before, after)
       if len(self.map.branches(before)) > 1:
-        self._split = before, self.estimator.belief, self.route
+        self._split = before, self.estimator.belief
         if 0 < len(lanes) < before.lanes and self.estimator.chance(lanes) < 0.5:
           self._doubt = SLIP_TIME
-      self.estimator.set_edge(after, lanes, self.map.lanes_joining(before), self.map.next_exit_left(after, EXIT_DISTANCE))
+      self.estimator.set_edge(after, lanes, *self.map.opening(before, after, after.lanes - (len(lanes) or before.lanes)))
 
   def _update_route(self):
     if self._destination is None or self.match is None:
       return
     if self.route is not None:
+      if self.match.edge not in self.route and self.match.edge in self._last_route:  # back from a slip
+        self.route, self._last_route = self._last_route, self.route
       on_route = self.match.edge in self.route
       self._off_route = 0 if on_route else self._off_route + 1
       if self._off_route < OFF_ROUTE_UPDATES:
         return
+      self._last_route = self.route
       self._doubt = SLIP_TIME
     self._off_route = 0
-    self._due = []
+    self._shown = []
     self.route = self.map.route(self.match, *self._destination)
 
   def guidance(self) -> Guidance | None:
@@ -154,7 +156,7 @@ class HighwayGuide:
       result.highlight = bool(result.target) and self.estimator.certain and self._doubt == 0.0 and not into_hov
     # the way off the main road to take, else the next exit passed
     near = [j for j in junctions if j.distance < SHOW_DISTANCE]
-    leaving = next(((j, j.taken) for j in (junctions if result.prompt else near) if j.taken is not self.map.main_branch(j.into)), None)
+    leaving = next(((j, j.taken) for j in (junctions if on_route and result.target else near) if j.taken is not self.map.main_branch(j.into)), None)
     shown = leaving or next(((j, e) for j in near for e in j.others if e.is_link), None)
     if shown is not None:
       junction, exit_edge = shown
@@ -174,8 +176,8 @@ class HighwayGuide:
     known = self.map.arrows_to(junction.into) is not None
     for after, before in pairwise(reversed(junction.path)):
       following, sure = self.map.continues(before, after)
-      if not following:
-        return None
+      if not following:  # a lane count is missing
+        following = [min(lane, len(left) - 1) for lane in range(before.lanes or len(left))]
       left = fewest_changes([math.inf if lane is None else left[lane] for lane in following])
       known &= sure
     return Goal(junction.into, junction.distance, {lane for lane, changes in enumerate(left) if changes == min(left)}, left, known)
@@ -183,14 +185,15 @@ class HighwayGuide:
   def _prepare(self, result: Guidance, junctions: list[Branch]):
     """Fill in the lanes for the route and the lane changes left."""
     goals = [self._goal(junction, junction.lanes) for junction in junctions if len(junction.lanes) < junction.into.lanes]
-    # while the lane is unknown, what was due stays
-    due = [goal for goal in goals if goal is not None and len(goal.lanes) < result.lanes and
-           (goal.is_due(result.lane) or (result.lane is None and goal.into in self._due))]
-    self._due = [goal.into for goal in due]
-    if not due:
+    goals = [goal for goal in goals if goal is not None and len(goal.lanes) < result.lanes]
+    # what was due stays on the screen while the next lane change can wait or the lane is unknown
+    shown = [goal for goal in goals if goal.is_due(result.lane) or goal.into in self._shown]
+    self._shown = [goal.into for goal in shown]
+    if not shown:
       return
+    due = shown if result.lane is None else [goal for goal in shown if goal.is_due(result.lane)]
+    result.prompt = bool(due)
     # the lanes for a junction also lead through the ones before it
-    target = due[-1]
-    result.prompt, result.target, result.changes = True, target.lanes, target.changes(result.lane)
-    needing = [goal for goal in due if goal.changes(result.lane) * result.changes > 0] or [target]
-    result.junction_distance, result.mapped = needing[0].distance, any(goal.known for goal in needing)
+    target = (due or shown)[-1]
+    result.target, result.changes, result.junction_distance = target.lanes, target.changes(result.lane), goals[0].distance
+    result.mapped = any(goal.known for goal in due or shown if goal is target or goal.changes(result.lane) * result.changes > 0)
