@@ -79,6 +79,15 @@ class Edge:
     return self.road.startswith('motorway') or self.limit >= 80
 
   @property
+  def ends_left(self) -> bool:
+    """The left lane ends with this edge, if the map says so."""
+    return bool(self.turns) and self.turns[0].startswith('merge_to_right')
+
+  @property
+  def ends_right(self) -> bool:
+    return bool(self.turns) and self.turns[-1].startswith('merge_to_left')
+
+  @property
   def speed(self) -> float:
     """Expected pace in m/s."""
     return self.limit * CV.KPH_TO_MS * (1.0 if self.road.startswith('motorway') else TRUNK_PACE)
@@ -101,11 +110,14 @@ class Match:
 class Branch:
   """A junction ahead on the path."""
   distance: float  # m
-  into: Edge
+  path: list[Edge]  # from the car up to it
   taken: Edge
   others: list[Edge]
   lanes: set[int]  # of `into`, from the left, that serve `taken`
-  path: list[Edge]  # from the car up to `into`
+
+  @property
+  def into(self) -> Edge:
+    return self.path[-1]
 
 
 class HighwayMap:
@@ -302,26 +314,30 @@ class HighwayMap:
     count = n - dropped if index == main else min(max(dropped, branches[1 - main].lanes, 1), n)
     return set(range(count)) if index == 0 else set(range(n - count, n))
 
+  def lanes_joining(self, edge: Edge) -> int:
+    """Lanes of the ramps that join where an edge ends."""
+    return sum(e.lanes for e in self.into[edge.end] if e is not edge and e.is_link)
+
   def continues(self, before: Edge, after: Edge) -> tuple[list[int | None], bool]:
-    """Per lane of an edge, from the left, the lane it becomes on the next one, None where it leads elsewhere.
-    Also whether the map says so, instead of which side a lane opens or ends on being a guess. Empty when unknown."""
+    """Per lane of an edge, from the left, the lane it becomes on the next one, None where it leads elsewhere. Empty when unknown.
+    Also whether that is from the map, without a guess about which lane ends or which ramp is on the left."""
     lanes, n = sorted(self.lanes_to(before, after)), after.lanes
     if not lanes or not n:
       return [], False
-    opened = n - len(lanes)
-    first = 0
     known = len(self.branches(before)) < 2 or self.arrows_to(before) is not None
+    opened, joining = n - len(lanes), self.lanes_joining(before)
+    shift = 0
     if opened > 0:
-      joining = sum(e.lanes for e in self.into[before.end] if e is not before and e.is_link)
-      from_ramp = before.is_link and not after.is_link  # the road is on the left
-      if from_ramp or (joining < opened and self.next_exit_left(after, EXIT_DISTANCE)):
-        first = opened - (0 if from_ramp else joining)
+      # as in LaneEstimator: lanes of a joining ramp open on the right, others on the side of the next exit. From a ramp, the road is on the left
+      from_ramp = before.is_link and not after.is_link
+      known &= not (from_ramp and joining)
+      if joining < opened:
+        shift = opened if from_ramp else opened - joining if self.next_exit_left(after, EXIT_DISTANCE) else 0
     elif opened < 0:
-      ends_left = bool(before.turns) and before.turns[0].startswith('merge_to_right')
-      ends_right = bool(before.turns) and before.turns[-1].startswith('merge_to_left')
-      known &= ends_left != ends_right
-      first = opened if ends_left else 0
-    return [min(max(lanes.index(lane) + first, 0), n - 1) if lane in lanes else None for lane in range(before.lanes)], known
+      known &= before.ends_left != before.ends_right
+      shift = opened if before.ends_left and not before.ends_right else 0
+    following = {lane: min(max(i + shift, 0), n - 1) for i, lane in enumerate(lanes)}
+    return [following.get(lane) for lane in range(before.lanes)], known
 
   def ahead(self, match: Match, horizon: float, route: list[Edge] | None = None) -> list[Branch]:
     """The junctions on the way, along the route or else the main road."""
@@ -335,7 +351,7 @@ class HighwayMap:
       if taken is None or taken not in branches or taken in path:
         break
       if len(branches) > 1:
-        junctions.append(Branch(distance, edge, taken, [e for e in branches if e is not taken], self.lanes_to(edge, taken), list(path)))
+        junctions.append(Branch(distance, list(path), taken, [e for e in branches if e is not taken], self.lanes_to(edge, taken)))
       edge = taken
       path.append(edge)
       distance += edge.length

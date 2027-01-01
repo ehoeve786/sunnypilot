@@ -13,7 +13,7 @@ LANE_DISTANCE = 2000.0  # m before a junction to start moving over, for each lan
 MAX_LANES = 3  # that count for it
 LOOK_AHEAD = LANE_DISTANCE * MAX_LANES
 OFF_ROUTE_UPDATES = 15
-ROUTE_TIME = 10.0  # s on a new route before it counts as certain: the position can slip onto a ramp beside the road for 9 s
+SLIP_TIME = 10.0  # s without a certain lane after the position may have slipped onto a ramp beside the road, seen for up to 9 s
 MIN_MATCH_SPEED = 3.0  # m/s, below it the GPS bearing means nothing
 
 
@@ -40,7 +40,7 @@ class Goal:
   into: Edge  # the road up to the junction
   distance: float  # m
   lanes: set[int]  # that lead there with the fewest lane changes later on
-  left: list[float]  # per lane, all lane changes to get there. Some may only be possible once a lane opens
+  left: list[float]  # lane changes to get there, per lane. Some may only be possible once a lane opens
   known: bool  # from the map, without a guess about which lane ends
 
   def changes(self, lane: int | None) -> int:
@@ -50,7 +50,7 @@ class Goal:
   def is_due(self, lane: int | None) -> bool:
     if lane is None or not self.changes(lane):
       return self.distance < SHOW_DISTANCE
-    return self.distance < LANE_DISTANCE * min(max(self.left[lane], 1), MAX_LANES)
+    return self.distance < LANE_DISTANCE * min(self.left[lane], MAX_LANES)
 
 
 def fewest_changes(straight: list[float]) -> list[float]:
@@ -66,8 +66,8 @@ class HighwayGuide:
     self.route: list[Edge] | None = None
     self._destination: tuple[float, float] | None = None
     self._off_route = 0
-    self._split: tuple[Edge, np.ndarray] | None = None  # the last road before a junction and the lane belief on it
-    self._route_time = 0.0
+    self._split: tuple[Edge, np.ndarray, list[Edge] | None] | None = None  # the last road before a junction, with the lane belief and the route then
+    self._doubt = 0.0  # s left until the position is trusted again
     self._due: list[Edge] = []  # the junctions it was time for
     self._ramps = (False, False)
 
@@ -76,6 +76,8 @@ class HighwayGuide:
     if destination != self._destination:
       self._destination = destination
       self.route = None
+      if self._split is not None:
+        self._split = *self._split[:2], None
 
   def lose_position(self):
     self.match = None
@@ -97,7 +99,7 @@ class HighwayGuide:
 
   def update_lane(self, dt: float, *view):
     """view: the arguments of LaneEstimator.update, from left_lane to right_gap."""
-    self._route_time += dt
+    self._doubt = max(self._doubt - dt, 0.0)
     if self.match is not None:
       self.estimator.update(dt, *view, self._ramps)
 
@@ -107,16 +109,20 @@ class HighwayGuide:
       # the position slipped onto the other branch for a moment
       path = self.map.path(self._split[0], edge)
       if path is not None:
-        self.estimator.reset(*self._split)
+        before, belief, self.route = self._split
+        self.estimator.reset(before, belief)
+        self._off_route, self._doubt = 0, 0.0
     if path is None:
       self.estimator.reset(edge)
       self._split = None
       return
     for before, after in pairwise(path):
+      lanes = self.map.lanes_to(before, after)
       if len(self.map.branches(before)) > 1:
-        self._split = before, self.estimator.belief
-      joining = sum(e.lanes for e in self.map.into[before.end] if e is not before and e.is_link)
-      self.estimator.set_edge(after, self.map.lanes_to(before, after), joining, self.map.next_exit_left(after, EXIT_DISTANCE))
+        self._split = before, self.estimator.belief, self.route
+        if 0 < len(lanes) < before.lanes and self.estimator.chance(lanes) < 0.5:
+          self._doubt = SLIP_TIME
+      self.estimator.set_edge(after, lanes, self.map.lanes_joining(before), self.map.next_exit_left(after, EXIT_DISTANCE))
 
   def _update_route(self):
     if self._destination is None or self.match is None:
@@ -126,8 +132,9 @@ class HighwayGuide:
       self._off_route = 0 if on_route else self._off_route + 1
       if self._off_route < OFF_ROUTE_UPDATES:
         return
+      self._doubt = SLIP_TIME
     self._off_route = 0
-    self._route_time = 0.0
+    self._due = []
     self.route = self.map.route(self.match, *self._destination)
 
   def guidance(self) -> Guidance | None:
@@ -144,12 +151,11 @@ class HighwayGuide:
     if on_route:
       self._prepare(result, junctions)
       into_hov = edge.hov_left and result.changes != 0 and result.lane == -result.changes
-      result.highlight = bool(result.target) and self.estimator.certain and self._route_time >= ROUTE_TIME and not into_hov
+      result.highlight = bool(result.target) and self.estimator.certain and self._doubt == 0.0 and not into_hov
     # the way off the main road to take, else the next exit passed
-    leaving = next(((j, j.taken) for j in junctions if j.taken is not self.map.main_branch(j.into)), None)
-    if leaving is not None and leaving[0].distance >= SHOW_DISTANCE and not result.prompt:
-      leaving = None
-    shown = leaving or next(((j, e) for j in junctions for e in j.others if e.is_link and j.distance < SHOW_DISTANCE), None)
+    near = [j for j in junctions if j.distance < SHOW_DISTANCE]
+    leaving = next(((j, j.taken) for j in (junctions if result.prompt else near) if j.taken is not self.map.main_branch(j.into)), None)
+    shown = leaving or next(((j, e) for j in near for e in j.others if e.is_link), None)
     if shown is not None:
       junction, exit_edge = shown
       result.exit_on_route = leaving is not None
@@ -162,19 +168,17 @@ class HighwayGuide:
 
   def _goal(self, junction: Branch, lanes: set[int]) -> Goal | None:
     """Follows some lanes at a junction ahead back to this road, None when that leads nowhere."""
-    straight = [0.0 if lane in lanes else math.inf for lane in range(junction.into.lanes)]
+    if not lanes:
+      return None
+    left = fewest_changes([0.0 if lane in lanes else math.inf for lane in range(junction.into.lanes)])
     known = self.map.arrows_to(junction.into) is not None
-    for before, after in reversed(list(pairwise(junction.path))):
-      left = fewest_changes(straight)
+    for after, before in pairwise(reversed(junction.path)):
       following, sure = self.map.continues(before, after)
       if not following:
         return None
-      straight = [math.inf if lane is None else left[lane] for lane in following]
+      left = fewest_changes([math.inf if lane is None else left[lane] for lane in following])
       known &= sure
-    fewest = min(straight, default=math.inf)
-    if fewest == math.inf:
-      return None
-    return Goal(junction.into, junction.distance, {lane for lane, left in enumerate(straight) if left == fewest}, fewest_changes(straight), known)
+    return Goal(junction.into, junction.distance, {lane for lane, changes in enumerate(left) if changes == min(left)}, left, known)
 
   def _prepare(self, result: Guidance, junctions: list[Branch]):
     """Fill in the lanes for the route and the lane changes left."""

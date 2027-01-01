@@ -22,7 +22,6 @@ KNOWN = 0.8  # probability from which a lane counts as known
 HOLD = 0.4  # and below which the last known one is dropped
 CERTAIN = 0.95  # probability from which a lane is certain, once it stays there
 CERTAIN_TIME = 2.0  # s
-SLIP_TIME = 10.0  # s more when the car seems to have gone where its lane doesn't lead: the position can slip onto a ramp
 
 
 class LaneEstimator:
@@ -44,6 +43,10 @@ class LaneEstimator:
   def certain(self) -> bool:
     """Stricter than a known lane, for what is drawn onto the road itself."""
     return self.lane is not None and self._certain_time >= CERTAIN_TIME
+
+  def chance(self, lanes: set[int]) -> float:
+    """Of being in one of these lanes, from the left."""
+    return float(sum(self.belief[len(self.belief) - 1 - lane] for lane in lanes))
 
   def reset(self, edge: Edge | None, belief: np.ndarray | None = None):
     """Start over on a road, with every lane as likely unless a belief is given."""
@@ -79,13 +82,11 @@ class LaneEstimator:
       from_right = sorted(m - 1 - lane for lane in exit_lanes)
       belief = belief[from_right]
       m = len(belief)
-      if belief.sum() < 0.5:
-        self._certain_time = -SLIP_TIME
       if belief.sum() < 0.05:  # the car went where its lane doesn't lead: the lane was wrong
         belief = np.ones(m)
     self.belief = self._resize(belief / belief.sum(), edge, last, min(lanes_joining, max(n - m, 0)), left_exit)
     if n != last.lanes:
-      self._certain_time = min(self._certain_time, 0.0)
+      self._certain_time = 0.0
       self._outside = np.zeros(2)
     self.lane = None
     self._pick_lane()
@@ -105,9 +106,7 @@ class LaneEstimator:
       left[m - 1:m + 1] = left[m - 1] * np.array([1 - self._outside[1], self._outside[1]])
       new = right if joining == change else (1 - p_left) * right + p_left * left
     else:
-      ends_right = bool(last.turns) and last.turns[-1].startswith('merge_to_left')
-      ends_left = bool(last.turns) and last.turns[0].startswith('merge_to_right')
-      p_right = 1.0 if ends_right else 0.0 if ends_left else 0.7
+      p_right = 1.0 if last.ends_right else 0.0 if last.ends_left else 0.7
       # a car in a lane that ends moves over to the next one
       right, left = belief[-change:].copy(), belief[:n].copy()
       right[0] += belief[:-change].sum()
@@ -126,8 +125,7 @@ class LaneEstimator:
     """
     self._track_changes(dt, center, ramps)
     self._weigh(dt, left_lane, right_lane, left_gap, right_gap, ramps)
-    steady = self._offset is not None and self.belief.max() >= CERTAIN
-    self._certain_time = self._certain_time + dt if steady or self._certain_time < 0 else 0.0
+    self._certain_time = self._certain_time + dt if self._offset is not None and self.belief.max() >= CERTAIN else 0.0
 
   def _weigh(self, dt: float, left_lane: bool | None, right_lane: bool | None, left_gap: float | None, right_gap: float | None,
              ramps: tuple[bool, bool]):
@@ -171,7 +169,7 @@ class LaneEstimator:
     self._offset, self._offset_age = center, 0.0
     if last is None or abs(center - last) < JUMP:
       return
-    self._certain_time = min(self._certain_time, 0.0)
+    self._certain_time = 0.0
     # crossing the left line makes the new lane's center jump to the left, and crossing the right line mirrors it
     order = 1 if center < last else -1
     belief, outside = self.belief[::order], self._outside[::order]
