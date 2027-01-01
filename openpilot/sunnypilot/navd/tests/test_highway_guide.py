@@ -2,14 +2,16 @@ import math
 from collections import Counter
 from itertools import pairwise
 from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 
 from openpilot.common.test import OpenpilotTestCase
-from openpilot.sunnypilot.navd.highway_guide import Guidance, HighwayGuide
+from openpilot.sunnypilot.navd.highway_guide import (LANE_DISTANCE, MAX_LANES, OFF_ROUTE_UPDATES, ROUTE_TIME, SHOW_DISTANCE, Goal, Guidance,
+                                                      HighwayGuide, fewest_changes)
 from openpilot.sunnypilot.navd.highway_guided import make_message
 from openpilot.sunnypilot.navd.highway_map import Branch, Edge, HighwayMap, Match
-from openpilot.sunnypilot.navd.lane_estimator import EDGE_GAP, LaneEstimator, read_model
+from openpilot.sunnypilot.navd.lane_estimator import EDGE_GAP, SLIP_TIME, LaneEstimator, read_model
 
 HIGHWAY_1_EAST = (49.25773, -122.99571, 88.0)  # Burnaby
 SFU = (49.2780, -122.9200)
@@ -208,6 +210,17 @@ class TestLaneEstimator(OpenpilotTestCase):
     estimator.reset(road(2))
     self.assertIsNone(estimator.lane)
 
+  def test_not_certain_after_a_slip_onto_a_ramp(self):
+    for lane, seconds in ((0, 5), (2, SLIP_TIME + 5)):  # the ramp leaves from the right lane
+      estimator = LaneEstimator()
+      estimator.set_edge(road(3))
+      self.look(estimator, 10, *view(lane, 3))
+      estimator.set_edge(road(2, kind='motorway_link'), {2})
+      self.look(estimator, 5, *view(0, 2))
+      self.assertEqual(estimator.certain, lane == 0)
+      self.look(estimator, seconds, *view(0, 2))
+      self.assertTrue(estimator.certain)
+
   def test_lane_that_ends(self):
     estimator = LaneEstimator()
     estimator.set_edge(road(3, '||merge_to_left'))
@@ -313,7 +326,7 @@ class TestHighwayGuide(OpenpilotTestCase):
         if guide.match is not None and guide.match.edge.lanes:
           lanes = guide.match.edge.lanes
           guide.update_lane(DT, *view(min(lane_from_right, lanes - 1), lanes))
-        if (guidance := guide.guidance(SPEED)) is not None:
+        if (guidance := guide.guidance()) is not None:
           out.append(guidance)
     return out
 
@@ -325,11 +338,12 @@ class TestHighwayGuide(OpenpilotTestCase):
     self.assertTrue(all(g.changes >= 0 for g in guidance))
     self.assertEqual(guidance[-1].target, {guidance[-1].lanes - 1})
     self.assertTrue(all(g.prompt for g in guidance if g.distance < first.distance))
-    self.assertTrue(all(0 < g.junction_distance <= g.distance + 1 for g in guidance if g.prompt))
+    self.assertTrue(all(g.junction_distance > 0 for g in guidance if g.prompt))
+    self.assertTrue(all(g.junction_distance <= g.distance + 1 for g in guidance if g.changes))
     self.assertTrue(any(g.mapped for g in guidance if g.prompt))
 
   def test_quiet_in_the_right_lane(self):
-    guidance = [g for g in self.drive(SFU, 0) if g.exit_on_route and g.prompt]
+    guidance = [g for g in self.drive(SFU, 0) if g.exit_on_route and g.prompt and g.distance < SHOW_DISTANCE]
     self.assertTrue(guidance)
     self.assertTrue(all(g.changes == 0 for g in guidance if g.lane is not None))
 
@@ -346,30 +360,29 @@ class TestHighwayGuide(OpenpilotTestCase):
       for into in self.map.edges:
         main = self.map.main_branch(into)
         if main is not None and into.lanes == lanes and len(self.map.branches(into)) == 2 and self.map.lanes_to(into, main) == stay:
-          return Branch(distance, into, main, [], stay)
+          return Branch(distance, into, main, [], stay, [into])
       self.fail("not on the map")
     left_exit = 5, {1, 2, 3, 4}
     # a lane that joins between the two makes it five again
-    for first, second in ((left_exit, (4, {0, 1, 2})), ((5, {0, 1, 2, 3}), left_exit)):
+    for first, second, following in ((left_exit, (4, {0, 1, 2}), [None, 0, 1, 2, 3]), ((5, {0, 1, 2, 3}), left_exit, [0, 1, 2, 3, None])):
       guidance = Guidance(lanes=5)
       junctions = [junction(300, *first), junction(700, *second)]
+      junctions[1].path.insert(0, junctions[0].into)
       guide = HighwayGuide(self.map)
-      guide.route = [branch.into for branch in junctions]
-      guide.match = Match(junctions[0].into, 0.0, 0.0)
-      guide._prepare(guidance, junctions, SPEED)
+      with mock.patch.object(self.map, 'continues', return_value=(following, True)):
+        guide._prepare(guidance, junctions)
       self.assertEqual(guidance.target, {1, 2, 3})
 
-  def test_lanes_are_mapped_only_with_arrows_and_no_lane_ending(self):
+  def test_lanes_are_mapped_only_with_arrows_and_no_lane_ending_somewhere(self):
     guide = HighwayGuide(self.map)
     for arrows in (True, False):
       into = next(e for e in self.map.edges if e.road == 'motorway' and e.lanes == 3 and bool(e.turns) == arrows and
                   len(self.map.branches(e)) == 2 and self.map.branches(e)[0] is self.map.main_branch(e))
       main, ramp = self.map.branches(into)
       for lanes in (3, 2):
-        before = road(3)
-        guide.route, guide.match = [before, road(lanes), into, ramp], Match(before, 0.0, 0.0)
         guidance = Guidance(lanes=3)
-        guide._prepare(guidance, [Branch(1000.0, into, ramp, [main], self.map.lanes_to(into, ramp))], SPEED)
+        path = [road(3), road(lanes), into]
+        guide._prepare(guidance, [Branch(1000.0, into, ramp, [main], self.map.lanes_to(into, ramp), path)])
         self.assertEqual((guidance.mapped, guidance.junction_distance), (arrows and lanes == 3, 1000.0))
 
   def test_only_information_without_a_destination(self):
@@ -393,25 +406,101 @@ class TestHighwayGuide(OpenpilotTestCase):
     guide = HighwayGuide(self.map)
     latitude, longitude, bearing = HIGHWAY_1_EAST
     guide.update_position(latitude, longitude, bearing, SPEED)
-    before = guide.guidance(SPEED)
+    before = guide.guidance()
     guide.update_position(latitude, longitude + 0.0004, 0.0, 1.0)
-    after = guide.guidance(1.0)
+    after = guide.guidance()
     assert before is not None and after is not None
     self.assertAlmostEqual(before.distance - after.distance, 29, delta=2)
 
-  def test_lanes_that_open_before_an_exit(self):
-    guide = HighwayGuide(self.map)
-    seen = set()
+  def test_lanes_that_open_or_end(self):
+    self.assertEqual(self.map.continues(road(3), road(4)), ([0, 1, 2], True))
+    with mock.patch.object(self.map, 'next_exit_left', return_value=True):
+      self.assertEqual(self.map.continues(road(3), road(4)), ([1, 2, 3], True))
+    self.assertEqual(self.map.continues(road(1, kind='motorway_link'), road(3)), ([2], True))  # the road is on the left of a ramp
+    self.assertEqual(self.map.continues(road(3), road(2)), ([0, 1, 1], False))
+    self.assertEqual(self.map.continues(road(3, '||merge_to_left'), road(2)), ([0, 1, 1], True))
+    self.assertEqual(self.map.continues(road(3, 'merge_to_right||'), road(2)), ([0, 0, 1], True))
+    self.assertEqual(self.map.continues(road(3), road(0)), ([], False))
+
+  def test_every_exit_keeps_the_through_lanes_in_order(self):
+    checked = 0
     for edge in self.map.edges:
-      branches, main = self.map.branches(edge), self.map.main_branch(edge)
-      if edge.road != 'motorway' or edge.lanes != 5 or len(branches) != 2 or main is None:
-        continue
-      left = branches[0] is not main
-      through = Branch(0.0, edge, main, [], self.map.lanes_to(edge, main))
-      if through.lanes == ({1, 2, 3, 4} if left else {0, 1, 2, 3}):
-        self.assertEqual(guide._lanes_here(4, through, through.lanes), {0, 1, 2, 3})
-        seen.add(left)
-    self.assertEqual(seen, {True, False})
+      main = self.map.main_branch(edge)
+      if edge.road == 'motorway' and main is not None and edge.lanes and main.lanes:
+        following, _ = self.map.continues(edge, main)
+        kept = [lane for lane in following if lane is not None]
+        self.assertEqual(len(following), edge.lanes)
+        self.assertEqual(kept, sorted(kept))
+        self.assertTrue(all(0 <= lane < main.lanes for lane in kept))
+        checked += 1
+    self.assertGreater(checked, 1000)
+
+  def test_earlier_with_more_lanes_left(self):
+    goal = Goal(road(5), 0.0, {4}, fewest_changes([math.inf] * 4 + [0.0]), True)
+    self.assertEqual(goal.left, [4, 3, 2, 1, 0])
+    for lane, reach in enumerate((MAX_LANES * LANE_DISTANCE, MAX_LANES * LANE_DISTANCE, 2 * LANE_DISTANCE, LANE_DISTANCE, SHOW_DISTANCE)):
+      for goal.distance, due in ((reach - 1, True), (reach + 1, False)):
+        self.assertEqual(goal.is_due(lane), due, (lane, goal.distance))
+    self.assertFalse(goal.is_due(None))
+
+  def test_counts_a_lane_that_opens_later(self):
+    # the exit lane isn't there yet: in the right lane there's nothing to do, one further over is two from the exit
+    exit_edge = next(e for e in self.map.edges if e.road == 'motorway' and e.lanes == 4 and e.turns and len(self.map.branches(e)) == 2 and
+                     self.map.branches(e)[0] is self.map.main_branch(e) and self.map.lanes_to(e, self.map.branches(e)[1]) == {3})
+    main, ramp = self.map.branches(exit_edge)
+    goal = HighwayGuide(self.map)._goal(Branch(3000.0, exit_edge, ramp, [main], {3}, [road(3), exit_edge]), {3})
+    assert goal is not None
+    self.assertEqual((goal.lanes, goal.left), ({2}, [3, 2, 1]))
+    self.assertEqual([goal.is_due(lane) for lane in range(3)], [True, True, False])
+
+  def test_keeps_its_plan_while_the_lane_is_unknown(self):
+    guidance = [g for g in self.drive(SFU, 3) if g.exit_ref == '37' and g.exit_on_route]
+    first = guidance[0].distance
+    self.assertGreater(first, 2.9 * LANE_DISTANCE)
+    self.assertTrue(any(g.lane is None for g in guidance))
+    self.assertTrue(all(b.distance > a.distance - 2 * SPEED * DT for a, b in pairwise(guidance)))  # no gaps
+
+  def test_plans_past_an_exit_in_between(self):
+    # eastbound before Coquitlam, where the two right lanes leave and two others open for 152 Street
+    def leaves_at(ref):
+      return next(e for e in self.map.edges if e.road == 'motorway' and 'TCH 1' in e.ref and 45 < e.heading() < 135 and
+                  any(b.exit_ref == ref for b in self.map.branches(e)))
+    coquitlam, surrey = leaves_at('44'), leaves_at('48')
+    path = self.map.path(coquitlam, surrey, 5000)
+    assert path is not None
+    guide = HighwayGuide(self.map)
+    guide.match = Match(coquitlam, 0.0, 0.0)
+    guide._destination, guide._route_time = SFU, ROUTE_TIME
+    guide.route = path + [next(b for b in self.map.branches(surrey) if b.exit_ref == '48')]
+    for lane, changes in ((0, 2), (1, 1), (2, 0), (3, -1), (4, -2)):
+      guide.estimator.reset(coquitlam)
+      guide.estimator.lane = coquitlam.lanes - 1 - lane
+      guidance = guide.guidance()
+      assert guidance is not None
+      self.assertEqual((guidance.target, guidance.changes, guidance.mapped), ({2}, changes, True))
+      # what comes first is the exit when the car is in its lanes
+      self.assertEqual(guidance.junction_distance < 300, lane > 2)
+
+  def test_not_certain_right_after_the_route_changed(self):
+    guide = HighwayGuide(self.map)
+    guide.set_destination(SFU)
+    for i in range(round(3 * ROUTE_TIME / DT)):
+      guide.update_position(*HIGHWAY_1_EAST, SPEED)
+      assert guide.match is not None
+      guide.update_lane(DT, *view(1, guide.match.edge.lanes))
+      self.assertTrue(guide._route_time >= ROUTE_TIME or i * DT < ROUTE_TIME)
+    for _ in range(OFF_ROUTE_UPDATES):
+      guide.route = []
+      guide._update_route()
+    self.assertEqual(guide._route_time, 0.0)
+    guide._prepare = lambda result, junctions: result.target.add(0)  # type: ignore[method-assign]
+    for seconds, highlight in ((ROUTE_TIME - 1, False), (2, True)):
+      for _ in range(round(seconds / DT)):
+        guide.update_lane(DT, *view(1, guide.match.edge.lanes))
+      guidance = guide.guidance()
+      assert guidance is not None
+      self.assertTrue(guide.estimator.certain)
+      self.assertEqual(guidance.highlight, highlight)
 
   def test_message(self):
     guidance = next(g for g in self.drive(SFU, 3) if g.highlight and g.changes)

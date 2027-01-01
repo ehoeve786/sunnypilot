@@ -101,6 +101,7 @@ class TeslaSettings(BrandSettings):
     self.highway_lane_change_toggle = toggle_item_sp(
       tr("Auto Signal and Lane Change on Highways (Beta)"),
       tr("When your route needs another lane, the car signals by itself and changes lanes once the lane change gate finds that lane clear. " +
+         "It starts 2 km before the junction for each lane left to cross, 6 km at most. " +
          "The stalk, the brake or a pull on the wheel against it stops it. Needs steering on, a route, the DashKit, and Auto Lane Change not Off. " +
          "It can miss cars or pick the wrong lane: keep watching the road. Can be changed while the vehicle is off."),
       enabled=ui_state.is_offroad,

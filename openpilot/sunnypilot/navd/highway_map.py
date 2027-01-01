@@ -25,6 +25,7 @@ EXIT_TIME = 10.0  # s, keeps the route on the main road when a ramp is no quicke
 WATER_DETOUR = 900.0  # s, for a destination across the water from where the highway is left
 RAMP_DISTANCE = 350.0  # m
 LANE_GAIN_DISTANCE = 1000.0  # m
+EXIT_DISTANCE = 1500.0  # m, to the exit that a lane opens for
 TRUNK_PACE = 0.7  # of the limit, for traffic lights
 DEFAULT_SPEED = {'motorway': 90, 'trunk': 60, 'motorway_link': 50, 'trunk_link': 40}  # km/h
 
@@ -104,6 +105,7 @@ class Branch:
   taken: Edge
   others: list[Edge]
   lanes: set[int]  # of `into`, from the left, that serve `taken`
+  path: list[Edge]  # from the car up to `into`
 
 
 class HighwayMap:
@@ -300,21 +302,42 @@ class HighwayMap:
     count = n - dropped if index == main else min(max(dropped, branches[1 - main].lanes, 1), n)
     return set(range(count)) if index == 0 else set(range(n - count, n))
 
+  def continues(self, before: Edge, after: Edge) -> tuple[list[int | None], bool]:
+    """Per lane of an edge, from the left, the lane it becomes on the next one, None where it leads elsewhere.
+    Also whether the map says so, instead of which side a lane opens or ends on being a guess. Empty when unknown."""
+    lanes, n = sorted(self.lanes_to(before, after)), after.lanes
+    if not lanes or not n:
+      return [], False
+    opened = n - len(lanes)
+    first = 0
+    known = len(self.branches(before)) < 2 or self.arrows_to(before) is not None
+    if opened > 0:
+      joining = sum(e.lanes for e in self.into[before.end] if e is not before and e.is_link)
+      from_ramp = before.is_link and not after.is_link  # the road is on the left
+      if from_ramp or (joining < opened and self.next_exit_left(after, EXIT_DISTANCE)):
+        first = opened - (0 if from_ramp else joining)
+    elif opened < 0:
+      ends_left = bool(before.turns) and before.turns[0].startswith('merge_to_right')
+      ends_right = bool(before.turns) and before.turns[-1].startswith('merge_to_left')
+      known &= ends_left != ends_right
+      first = opened if ends_left else 0
+    return [min(max(lanes.index(lane) + first, 0), n - 1) if lane in lanes else None for lane in range(before.lanes)], known
+
   def ahead(self, match: Match, horizon: float, route: list[Edge] | None = None) -> list[Branch]:
     """The junctions on the way, along the route or else the main road."""
     edge, distance = match.edge, match.edge.length - match.along
     junctions = []
     following = dict(pairwise(route)) if route else {}
-    seen = {edge}
+    path = [edge]
     while distance < horizon:
       branches = self.branches(edge)
       taken = following.get(edge) or (None if route else self.main_branch(edge))
-      if taken is None or taken not in branches or taken in seen:
+      if taken is None or taken not in branches or taken in path:
         break
       if len(branches) > 1:
-        junctions.append(Branch(distance, edge, taken, [e for e in branches if e is not taken], self.lanes_to(edge, taken)))
+        junctions.append(Branch(distance, edge, taken, [e for e in branches if e is not taken], self.lanes_to(edge, taken), list(path)))
       edge = taken
-      seen.add(edge)
+      path.append(edge)
       distance += edge.length
     return junctions
 
