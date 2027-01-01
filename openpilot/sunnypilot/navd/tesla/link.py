@@ -14,7 +14,7 @@ import uuid
 
 from jeepney import DBusAddress, HeaderFields, MatchRule, message_bus, new_method_call
 from jeepney.io.blocking import open_dbus_connection
-from jeepney.wrappers import DBusErrorResponse, unwrap_msg
+from jeepney.wrappers import DBusErrorResponse, Properties, unwrap_msg
 
 from openpilot.sunnypilot.navd.tesla.protocol import MAX_MESSAGE, CarError, Reassembler, to_chunks
 
@@ -22,6 +22,7 @@ TX_UUID = uuid.UUID("00000212-b2d1-43f0-9b88-960cebf8b91e")  # to the car
 RX_UUID = uuid.UUID("00000213-b2d1-43f0-9b88-960cebf8b91e")
 
 BLUEZ, DEVICE, ADAPTER = "org.bluez", "org.bluez.Device1", "org.bluez.Adapter1"
+IN_PROGRESS = "org.bluez.Error.InProgress"
 
 AF_BLUETOOTH = 31
 ATT_CHANNEL = 4
@@ -29,6 +30,7 @@ PUBLIC, RANDOM = 1, 2  # address types
 CONNECT_TIMEOUT = 4.0  # s
 ATT_TIMEOUT = 4.0
 CALL_TIMEOUT = 4.0
+POWER_TIMEOUT = 8.0  # the kernel waits up to 5 s for open connections
 ATT_MTU = 517
 
 ERROR, MTU_REQUEST, MTU_ANSWER, FIND_REQUEST, FIND_ANSWER, TYPE_REQUEST, TYPE_ANSWER = 1, 2, 3, 4, 5, 8, 9
@@ -40,32 +42,62 @@ CHARACTERISTIC, CLIENT_CONFIG = 0x2803, 0x2902
 libc = ctypes.CDLL(None, use_errno=True)
 
 
-def find_car(name: str, timeout: float) -> tuple[str, int]:
-  """Scan for the car: its address and address type."""
+class RadioBusy(CarError):
+  """The radio refuses to scan or connect. After a lost connection that can last until it is powered off."""
+
+
+@contextlib.contextmanager
+def _bluez(failure: str):
   try:
     with open_dbus_connection(bus="SYSTEM") as bus:
-      return _scan(bus, name, timeout)
+      yield bus
   except (DBusErrorResponse, OSError, KeyError) as e:  # TimeoutError is an OSError
-    raise CarError(f"car not found: {type(e).__name__} {e}") from None
+    error = RadioBusy if isinstance(e, DBusErrorResponse) and e.name == IN_PROGRESS else CarError
+    raise error(f"{failure}: {type(e).__name__} {e}") from None
 
 
-def _scan(bus, name: str, timeout: float) -> tuple[str, int]:
-  def call(path, interface, method, signature=None, body=()):
-    message = new_method_call(DBusAddress(path, BLUEZ, interface), method, signature, body)
-    return unwrap_msg(bus.send_and_get_reply(message, timeout=CALL_TIMEOUT))
+def find_car(name: str, timeout: float) -> tuple[str, int]:
+  """Scan for the car: its address and address type."""
+  with _bluez("car not found") as bus:
+    return _scan(bus, name, timeout)
 
-  unwrap_msg(bus.send_and_get_reply(message_bus.AddMatch(MatchRule(type="signal", sender=BLUEZ)), timeout=CALL_TIMEOUT))
-  objects = call("/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects")[0]
+
+def power_off_radio(car_address: str | None) -> bool:
+  """Resets the radio: bluetooth_manager powers it on again. Does nothing while a phone is connected."""
+  with _bluez("radio not powered off") as bus:
+    adapter, objects = _get_objects(bus)
+    devices = [interfaces[DEVICE] for interfaces in objects.values() if DEVICE in interfaces]
+    if any(device["Connected"][1] and device["Address"][1] != car_address for device in devices):
+      return False
+    off = Properties(DBusAddress(adapter, BLUEZ, ADAPTER)).set("Powered", "b", False)
+    unwrap_msg(bus.send_and_get_reply(off, timeout=POWER_TIMEOUT))
+  return True
+
+
+def _call(bus, path: str, interface: str, method: str, signature: str | None = None, body: tuple = ()) -> tuple:
+  message = new_method_call(DBusAddress(path, BLUEZ, interface), method, signature, body)
+  return unwrap_msg(bus.send_and_get_reply(message, timeout=CALL_TIMEOUT))
+
+
+def _get_objects(bus) -> tuple[str, dict]:
+  """The adapter's path, and everything BlueZ knows."""
+  objects = _call(bus, "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects")[0]
   adapter = next((path for path, interfaces in objects.items() if ADAPTER in interfaces), None)
   if adapter is None:
     raise CarError("no Bluetooth adapter")
+  return adapter, objects
+
+
+def _scan(bus, name: str, timeout: float) -> tuple[str, int]:
+  unwrap_msg(bus.send_and_get_reply(message_bus.AddMatch(MatchRule(type="signal", sender=BLUEZ)), timeout=CALL_TIMEOUT))
+  adapter, _ = _get_objects(bus)
 
   devices: dict[str, dict] = {}
   deadline = time.monotonic() + timeout
   # the filter sees unique bus names, so it can't match the sender
   with bus.filter(MatchRule(type="signal"), bufsize=1000) as signals:
-    call(adapter, ADAPTER, "SetDiscoveryFilter", "a{sv}", ({"Transport": ("s", "le")},))
-    call(adapter, ADAPTER, "StartDiscovery")
+    _call(bus, adapter, ADAPTER, "SetDiscoveryFilter", "a{sv}", ({"Transport": ("s", "le")},))
+    _call(bus, adapter, ADAPTER, "StartDiscovery")
     try:
       while (left := deadline - time.monotonic()) > 0:
         message = bus.recv_until_filtered(signals, timeout=left)
@@ -82,7 +114,7 @@ def _scan(bus, name: str, timeout: float) -> tuple[str, int]:
           return device["Address"], RANDOM if device.get("AddressType") == "random" else PUBLIC
     finally:
       with contextlib.suppress(DBusErrorResponse, OSError):
-        call(adapter, ADAPTER, "StopDiscovery")
+        _call(bus, adapter, ADAPTER, "StopDiscovery")
   raise TimeoutError
 
 
@@ -109,7 +141,8 @@ def open_socket(address: str, kind: int) -> socket.socket:
       raise OSError(error, "connect")
   except OSError as e:
     sock.close()
-    raise CarError(f"{e.strerror}: {errno.errorcode.get(e.errno or 0)}") from None
+    failure = RadioBusy if e.errno == errno.EBUSY else CarError
+    raise failure(f"{e.strerror}: {errno.errorcode.get(e.errno or 0)}") from None
   return sock
 
 

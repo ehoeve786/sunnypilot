@@ -216,6 +216,12 @@ class TestReconcile(OpenpilotTestCase):
     manager._reconcile()
     assert manager.ready and bus.registered == {bm.APP_PATH, bm.ADVERTISEMENT_PATH}
 
+  def test_recovers_after_tesla_routed_powers_the_radio_off(self, mocker):
+    manager, bus = make_ready(mocker)
+    bus.props["Powered"] = False
+    manager._reconcile()
+    assert manager.ready and bus.props["Powered"]
+
   def test_recovers_after_bluetoothd_restart_with_a_phone_connected(self, mocker):
     manager, bus = make_ready(mocker)
     bus.devices[DEVICE] = {"Connected": True}
