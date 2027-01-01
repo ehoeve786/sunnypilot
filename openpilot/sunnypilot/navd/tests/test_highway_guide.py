@@ -475,6 +475,19 @@ class TestHighwayGuide(OpenpilotTestCase):
     self.assertTrue(any(g.lane is None for g in guidance))
     self.assertTrue(all(b.distance > a.distance - 2 * SPEED * DT for a, b in pairwise(guidance)))  # no gaps
 
+  def test_passes_an_exit_between_lane_changes(self):
+    def goal(distance, lanes, left):
+      return Goal(road(5), distance, lanes, fewest_changes(left), True)
+    passed, exit_goal = goal(90.0, {0, 1, 2, 3}, [0, 0, 0, 0, math.inf]), goal(5600.0, {3}, [math.inf] * 3 + [0, math.inf])
+    guide = HighwayGuide(self.map)
+    junction = Branch(0.0, [next(e for e in self.map.edges if e.lanes == 5)], road(1), [], {4})
+    for lane, prompt, changes, distance in ((0, True, 3, 5600.0), (1, False, 2, 5600.0), (2, True, 1, 90.0), (3, True, 0, 5600.0)):
+      guidance = Guidance(lanes=5, lane=lane)
+      exit_goal.distance = 1900.0 if lane == 2 else 5600.0
+      with mock.patch.object(guide, '_goal', side_effect=[passed, exit_goal]):
+        guide._prepare(guidance, [junction, junction])
+      self.assertEqual((guidance.target, guidance.prompt, guidance.changes, guidance.junction_distance), ({3}, prompt, changes, distance))
+
   def test_plans_past_an_exit_in_between(self):
     # eastbound before Coquitlam, where the two right lanes leave and two others open for 152 Street
     def leaves_at(ref):
@@ -492,7 +505,8 @@ class TestHighwayGuide(OpenpilotTestCase):
       guidance = guide.guidance()
       assert guidance is not None
       self.assertEqual((guidance.target, guidance.changes, guidance.mapped), ({2}, changes, True))
-      self.assertLess(guidance.junction_distance, 300)  # the one it passes first
+      # Coquitlam comes first for the lanes that are close to it
+      self.assertEqual(guidance.junction_distance < 300, lane in (1, 3, 4))
 
   def test_not_certain_after_a_slip_onto_a_ramp(self):
     before = next(e for e in self.map.edges if e.road == 'motorway' and e.lanes == 4 and len(self.map.branches(e)) == 2 and

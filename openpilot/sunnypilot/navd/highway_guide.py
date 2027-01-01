@@ -30,7 +30,7 @@ class Guidance:
   exit_name: str = ''
   exit_on_route: bool = False  # the exit shown is the one to take
   highlight: bool = False  # the car's lane is certain enough to color the nearest target lane on the road
-  junction_distance: float = 0.0  # m to where the target lanes of the route part from the others
+  junction_distance: float = 0.0  # m to where the lanes to cross part, of this one and the two beside it on that side
   mapped: bool = False  # those lanes are on the map as such, not worked out from the number of lanes
 
 
@@ -41,7 +41,7 @@ class Goal:
   distance: float  # m
   lanes: set[int]  # that lead there with the fewest lane changes later on
   left: list[float]  # lane changes to get there, per lane. Some may only be possible once a lane opens
-  known: bool  # from the map, without a guess about which lane ends
+  known: bool  # from the map all the way
 
   def changes(self, lane: int | None) -> int:
     """Lane changes to make on this road, negative to the left."""
@@ -184,16 +184,21 @@ class HighwayGuide:
 
   def _prepare(self, result: Guidance, junctions: list[Branch]):
     """Fill in the lanes for the route and the lane changes left."""
-    goals = [self._goal(junction, junction.lanes) for junction in junctions if len(junction.lanes) < junction.into.lanes]
-    goals = [goal for goal in goals if goal is not None and len(goal.lanes) < result.lanes]
+    limited = (self._goal(junction, junction.lanes) for junction in junctions if len(junction.lanes) < junction.into.lanes)
+    goals = [goal for goal in limited if goal is not None and len(goal.lanes) < result.lanes]
     # what was due stays on the screen while the next lane change can wait or the lane is unknown
     shown = [goal for goal in goals if goal.is_due(result.lane) or goal.into in self._shown]
     self._shown = [goal.into for goal in shown]
     if not shown:
       return
-    due = shown if result.lane is None else [goal for goal in shown if goal.is_due(result.lane)]
-    result.prompt = bool(due)
     # the lanes for a junction also lead through the ones before it
-    target = (due or shown)[-1]
-    result.target, result.changes, result.junction_distance = target.lanes, target.changes(result.lane), goals[0].distance
-    result.mapped = any(goal.known for goal in due or shown if goal is target or goal.changes(result.lane) * result.changes > 0)
+    moves = [goal for goal in shown if goal.changes(result.lane) and goal.is_due(result.lane)]
+    target = (moves or shown)[-1]
+    result.target, result.changes = target.lanes, target.changes(result.lane)
+    result.prompt = result.lane is None or bool(moves) or (not result.changes and any(goal.is_due(result.lane) for goal in shown))
+    result.mapped = any(goal.known for goal in moves or [target])
+    # no lane change right before a split that it could end up on the wrong side of, also when the lane is off by one
+    near = set(range(result.lanes))
+    if result.lane is not None:
+      near &= {result.lane + i * int(np.sign(result.changes)) for i in range(3)}
+    result.junction_distance = next((goal.distance for goal in goals if not near <= goal.lanes), target.distance)
