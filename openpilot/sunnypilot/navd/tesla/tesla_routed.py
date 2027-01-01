@@ -18,7 +18,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.navd.private_file import save
 from openpilot.sunnypilot.navd.route_source import RouteSource
 from openpilot.sunnypilot.navd.tesla.can_reader import POLL_WAIT, CanReader
-from openpilot.sunnypilot.navd.tesla.link import CarLink, find_car, open_socket
+from openpilot.sunnypilot.navd.tesla.link import CarLink, RadioBusy, find_car, open_socket, power_off_radio
 from openpilot.sunnypilot.navd.tesla.protocol import AnswerTooLong, Car, CarError, NotPaired, local_name, pair_request, pair_result, public_bytes
 
 KEY_PATH = "/data/tools/tesla-ble/key.pem"
@@ -31,6 +31,8 @@ READ_WAIT = 0.05  # between reads: the destination is there for one or two of th
 RETRY_WAIT = 2.0
 REFUSED_WAIT = 60.0  # after the car didn't know the key
 MAX_FAILURES = 3  # in a row, before the driver is told and the car is looked for again
+MAX_BUSY = 2  # in a row, before the radio is powered off
+POWER_OFF_WAIT = 60.0  # until the next time
 MAX_GAP = 30.0  # without an answer, after which the route may be another one
 GONE_READS = 2  # answers without a destination before the route counts as over
 
@@ -113,6 +115,8 @@ class Reader:
     self._address: tuple[str, int] | None = None
     self._key = load_key()
     self._failures = 0
+    self._busy = 0
+    self._power_off_after = 0.0
     self._refused_until = 0.0
     self._route.set_status("searching")
 
@@ -135,7 +139,9 @@ class Reader:
         self._address = find_car(local_name(self._vin), SCAN_TIME)
         # bluetooth_manager must not take the car for a phone
         self._params.put(ADDRESS_KEY, self._address[0], block=True)
-      link = CarLink(open_socket(*self._address))
+      sock = open_socket(*self._address)
+      self._busy = 0
+      link = CarLink(sock)
       if pair:
         self._pair(link)
       self._read(link)
@@ -144,7 +150,11 @@ class Reader:
       self._refused_until = time.monotonic() + REFUSED_WAIT
     except (CarError, OSError, ValueError) as e:
       cloudlog.warning(f"tesla route: {type(e).__name__} {e}")
-      self._on_failure(link is not None)
+      self._busy = self._busy + 1 if isinstance(e, RadioBusy) else 0
+      if self._busy >= MAX_BUSY and time.monotonic() >= self._power_off_after and self._free_radio():
+        self._failures = 0  # the car gets new tries
+      else:
+        self._on_failure(link is not None)
     finally:
       if link is not None:
         link.close()
@@ -152,6 +162,18 @@ class Reader:
   def _phone_wanted(self) -> bool:
     # the kernel doesn't advertise during a connection, so a new phone couldn't find the comma
     return (self._params.get("SunnylinkLocalConnectPhoneWindow") or {}).get("state", "closed") != "closed"
+
+  def _free_radio(self) -> bool:
+    self._busy = 0
+    try:
+      if not power_off_radio(self._params.get(ADDRESS_KEY)):
+        return False  # a phone is connected
+    except CarError as e:
+      cloudlog.warning(f"tesla route: {e}")
+      return False
+    cloudlog.warning("tesla route: powered the radio off, it stayed busy")
+    self._power_off_after = time.monotonic() + POWER_OFF_WAIT
+    return True
 
   def _on_failure(self, connected: bool):
     self._failures += 1

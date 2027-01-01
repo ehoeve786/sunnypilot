@@ -1,3 +1,4 @@
+import contextlib
 import hashlib
 import hmac
 import os
@@ -10,10 +11,11 @@ from typing import Any
 
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from jeepney import HeaderFields, new_error, new_method_return
 
 from openpilot.common.test import OpenpilotTestCase
-from openpilot.sunnypilot.navd.tesla import can_reader, protocol, tesla_routed
-from openpilot.sunnypilot.navd.tesla.link import CarLink, RX_UUID, TX_UUID
+from openpilot.sunnypilot.navd.tesla import can_reader, link as car_link, protocol, tesla_routed
+from openpilot.sunnypilot.navd.tesla.link import CarLink, RadioBusy, RX_UUID, TX_UUID
 from openpilot.sunnypilot.navd.tesla.protocol import (AnswerTooLong, Car, CarError, Message, NotPaired, Reassembler, Session,
                                                       field, fixed32, local_name, metadata, pair_request, pair_result, public_bytes, to_chunks)
 
@@ -27,6 +29,7 @@ SESSION_UUID = bytes.fromhex("1588d5a30eabc6f8fc9a951b11f6fd11")
 SHARED_KEY = bytes.fromhex("1b2fce19967b79db696f909cff89ea9a")
 SFU = (49.25, -122.875)
 EPOCH = bytes(range(16))
+CAR, PHONE = "AA:BB:CC:DD:EE:FF", "11:22:33:44:55:66"
 
 
 class FakeCar:
@@ -229,6 +232,60 @@ class TestLink(OpenpilotTestCase):
       CarLink(ours)
 
 
+class FakeBlueZ:
+  """Answers find_car and power_off_radio. busy: it refuses to scan."""
+
+  def __init__(self, busy=True, connected=()):
+    self.busy = busy
+    self.devices = {address: address in connected for address in (CAR, PHONE)}
+    self.powered = True
+
+  def send_and_get_reply(self, message, timeout):
+    message.header.serial = 1
+    message.serialise()  # raises when a body does not match its signature  # codespell:ignore serialise
+    member = message.header.fields[HeaderFields.member]
+    if member == "GetManagedObjects":
+      objects = {"/org/bluez/hci0": {car_link.ADAPTER: {}}} | {
+        f"/org/bluez/hci0/{i}": {car_link.DEVICE: {"Address": ("s", address), "Connected": ("b", connected)}}
+        for i, (address, connected) in enumerate(self.devices.items())}
+      return new_method_return(message, "a{oa{sa{sv}}}", (objects,))
+    if member == "StartDiscovery" and self.busy:
+      return new_error(message, car_link.IN_PROGRESS, "s", ("Operation already in progress",))
+    if member == "Set":
+      assert message.body == (car_link.ADAPTER, "Powered", ("b", False))
+      self.powered = False
+    return new_method_return(message)
+
+  @contextlib.contextmanager
+  def filter(self, rule, bufsize):
+    yield None
+
+  def recv_until_filtered(self, signals, timeout):
+    raise TimeoutError
+
+
+class TestRadio(OpenpilotTestCase):
+  def make(self, monkeypatch, **kwargs):
+    bluez = FakeBlueZ(**kwargs)
+    monkeypatch.setattr(car_link, "open_dbus_connection", lambda bus: contextlib.nullcontext(bluez))
+    return bluez
+
+  def test_tells_a_busy_radio_from_a_missing_car(self, monkeypatch):
+    self.make(monkeypatch)
+    with self.assertRaises(RadioBusy):
+      car_link.find_car("car", 1.0)
+    self.make(monkeypatch, busy=False)
+    with self.assertRaises(CarError) as raised:
+      car_link.find_car("car", 1.0)
+    self.assertNotIsInstance(raised.exception, RadioBusy)
+
+  def test_powers_off_unless_a_phone_is_connected(self, monkeypatch):
+    for connected, off in (((), True), ((CAR,), True), ((PHONE,), False), ((CAR, PHONE), False)):
+      bluez = self.make(monkeypatch, connected=connected)
+      self.assertEqual(car_link.power_off_radio(CAR), off)
+      self.assertEqual(bluez.powered, not off)
+
+
 class FakeParams:
   def __init__(self, **values):
     self.values = values
@@ -309,7 +366,7 @@ class TestRoute(OpenpilotTestCase):
 
 class TestReader(OpenpilotTestCase):
   def make(self, monkeypatch, tesla, key=CLIENT_KEY, **values):
-    monkeypatch.setattr(tesla_routed, "find_car", lambda name, timeout: ("AA:BB:CC:DD:EE:FF", 1))
+    monkeypatch.setattr(tesla_routed, "find_car", lambda name, timeout: (CAR, 1))
     monkeypatch.setattr(tesla_routed, "open_socket", lambda address, kind: None)
     monkeypatch.setattr(tesla_routed, "CarLink", lambda sock: MemoryLink(tesla))
     monkeypatch.setattr(tesla_routed, "load_key", lambda: key)
@@ -325,7 +382,7 @@ class TestReader(OpenpilotTestCase):
     reader.step()  # until the car runs out of answers
     self.assertEqual(params.history, ["searching", "route"])
     self.assertEqual(params.get("NavDestination"), {"latitude": SFU[0], "longitude": SFU[1]})
-    self.assertEqual(params.get(tesla_routed.ADDRESS_KEY), "AA:BB:CC:DD:EE:FF")
+    self.assertEqual(params.get(tesla_routed.ADDRESS_KEY), CAR)
     reader.close()
     self.assertIsNone(params.get("NavDestination"))
 
@@ -358,6 +415,41 @@ class TestReader(OpenpilotTestCase):
     params.put(tesla_routed.PAIR_KEY, True)
     reader.close()
     self.assertFalse(params.get_bool(tesla_routed.PAIR_KEY))
+
+  def test_frees_a_radio_that_stays_busy(self, monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(tesla_routed.time, "monotonic", lambda: now[0])
+    reader, params = self.make(monkeypatch, FakeCar(), **{tesla_routed.PAIR_KEY: True})
+
+    def powers_off(error, result, seconds=2.0):
+      calls = []
+
+      def fail(address, kind):
+        raise error
+
+      def power_off(address):
+        calls.append(address)
+        if isinstance(result, CarError):
+          raise result
+        return result
+      monkeypatch.setattr(tesla_routed, "open_socket", fail)
+      monkeypatch.setattr(tesla_routed, "power_off_radio", power_off)
+      now[0] += seconds
+      reader.step()
+      return calls == [CAR]
+
+    busy = RadioBusy("")
+    self.assertFalse(powers_off(busy, True))
+    self.assertFalse(powers_off(CarError(""), True))  # in between, so the count starts again
+    for result in (False, CarError(""), True):  # a phone is connected, it failed, it worked
+      reader._failures = 0
+      self.assertFalse(powers_off(busy, result))
+      self.assertTrue(powers_off(busy, result))
+    self.assertEqual(reader._failures, 0)
+    self.assertTrue(params.get_bool(tesla_routed.PAIR_KEY))
+    self.assertFalse(powers_off(busy, True))
+    self.assertFalse(powers_off(busy, True))  # too soon
+    self.assertTrue(powers_off(busy, True, tesla_routed.POWER_OFF_WAIT))
 
   def test_says_when_the_car_is_not_there(self, monkeypatch):
     def not_found(name, timeout):
