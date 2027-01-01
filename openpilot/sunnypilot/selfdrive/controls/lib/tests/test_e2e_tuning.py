@@ -72,3 +72,19 @@ class TestE2ETuning(OpenpilotTestCase):
         t.update(make_sm(20.0), 20.0, 0.0, 2.0, 2.0, 30.0)
       assert t.boost > 0.5
       assert t.update(make_sm(20.0), 20.0, a_model, 2.0, 2.0, 30.0) == a_model  # at once
+
+  def test_no_boost_while_closing_on_a_slower_lead(self):
+    def held(v_rel, a_model, a_boosted, present=True, lane_change='off'):
+      sm = make_sm(28.0, lead_d=110.0, lead_v=28.0 + v_rel)
+      sm['radarState'].leadOne.vRel, sm['radarState'].leadOne.present = v_rel, present
+      sm['modelV2'].meta.laneChangeState = lane_change
+      t = E2ETuning(distance_control=False)
+      for _ in range(40):
+        a = t.hold_back(sm, a_model, a_boosted)
+      return a
+
+    assert abs(held(-4.0, -0.1, 0.6) + 0.1) < 1e-6
+    assert held(-0.5, -0.1, 0.6) == 0.6  # following at its speed
+    assert held(-4.0, -0.1, 0.6, present=False) == 0.6
+    assert held(-4.0, -0.1, 0.6, lane_change='laneChangeStarting') == 0.6  # passing it
+    assert held(-4.0, -0.1, -0.5) == -0.5  # never less braking
